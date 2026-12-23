@@ -308,22 +308,6 @@ class LiteSettingsController extends Notifier<LiteSettings> {
   /// Re-read everything from storage (e.g. after returning to Settings).
   Future<void> reload() => _load();
 
-  static Map<String, String> _decodeExtras(String? raw) {
-    if (raw == null || raw.isEmpty) return const {};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        return decoded.map((k, v) => MapEntry('$k', '$v'));
-      }
-    } catch (_) {}
-    return const {};
-  }
-
-  Future<void> setExtras(Map<String, String> extras) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kExtras, jsonEncode(extras));
-  }
-
   Future<void> setGeminiApiKey(String value) async {
     await _store.setGeminiApiKey(value);
     state = state.copyWith(geminiApiKey: value.trim());
