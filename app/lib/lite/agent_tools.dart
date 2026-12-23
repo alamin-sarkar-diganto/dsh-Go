@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'gemini_client.dart';
 import 'github_client.dart';
 import 'lite_settings.dart';
+import 'playground_store.dart';
 import 'project_store.dart';
 
 /// Asked before github_push / build_apk when approval mode is "ask".
@@ -20,11 +21,19 @@ class AgentToolContext {
     required this.store,
     required this.project,
     required this.settings,
+    PlaygroundStore? playground,
     this.approvalCallback,
     this.onProgress,
-  });
+  }) : playground = playground ?? PlaygroundStore();
 
   final ProjectStore store;
+
+  /// Device-storage workspace access (SAF). The picked folder itself
+  /// comes from [settings] (playgroundTreeUri / playgroundName).
+  final PlaygroundStore playground;
+
+  String get playgroundTreeUri => settings.playgroundTreeUri;
+  String get playgroundName => settings.playgroundName;
 
   /// Mutable: github_push/build_apk update repo + build metadata here and
   /// persist via [store].
@@ -149,6 +158,50 @@ class AgentTools {
         {},
         [],
       ),
+      tool(
+        'playground_list',
+        'List files and folders in the Playground workspace (the folder '
+            'the user picked on device storage) with sizes. Use the '
+            'playground_* tools for device files; the plain file tools '
+            'only see the current project.',
+        {},
+        [],
+      ),
+      tool(
+        'playground_read',
+        'Read a text file from the Playground workspace on device storage.',
+        {'path': str('Path relative to the Playground folder')},
+        ['path'],
+      ),
+      tool(
+        'playground_write',
+        'Create or overwrite a text file in the Playground workspace on '
+            'device storage. Parent folders are created automatically.',
+        {
+          'path': str('Path relative to the Playground folder'),
+          'content': str('Complete file content (plain text, not base64)'),
+        },
+        ['path', 'content'],
+      ),
+      tool(
+        'playground_edit',
+        'Replace the first exact occurrence of old_text with new_text in '
+            'a Playground file. Read the file first and copy old_text '
+            'exactly.',
+        {
+          'path': str('Path relative to the Playground folder'),
+          'old_text': str('Exact text to replace'),
+          'new_text': str('Replacement text'),
+        },
+        ['path', 'old_text', 'new_text'],
+      ),
+      tool(
+        'playground_search',
+        'Case-insensitive plain-text search across Playground text files. '
+            'Returns path, line number and line text for each hit.',
+        {'query': str('Text to search for')},
+        ['query'],
+      ),
     ];
   }
 
@@ -176,6 +229,16 @@ class AgentTools {
           return await _buildStatus();
         case 'download_apk':
           return await _downloadApk();
+        case 'playground_list':
+          return await _playgroundList();
+        case 'playground_read':
+          return await _playgroundRead(call.args);
+        case 'playground_write':
+          return await _playgroundWrite(call);
+        case 'playground_edit':
+          return await _playgroundEdit(call);
+        case 'playground_search':
+          return await _playgroundSearch(call.args);
         default:
           return {'ok': false, 'error': 'Unknown tool: ${call.name}'};
       }
@@ -265,6 +328,127 @@ class AgentTools {
           .map((h) => {'path': h.path, 'line': h.line, 'text': h.text})
           .toList(),
     };
+  }
+
+  // ------------------------------------------------------- playground tools
+
+  static const Set<String> _binaryExtensions = {
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.jar', '.zip',
+    '.apk', '.aab', '.so', '.ttf', '.otf', '.woff', '.woff2', '.mp3',
+    '.mp4', '.pdf', '.class', '.dex',
+  };
+
+  /// The picked Playground tree URI, or the error the model should relay.
+  String _playgroundUri() {
+    final uri = context.playgroundTreeUri.trim();
+    if (uri.isEmpty) {
+      throw PlaygroundException(
+        'No Playground folder picked. Ask the user to pick a folder in '
+        'Playground first.',
+      );
+    }
+    return uri;
+  }
+
+  Future<Map<String, dynamic>> _playgroundList() async {
+    final entries = await context.playground.listFiles(_playgroundUri());
+    return {
+      'ok': true,
+      'folder': context.playgroundName,
+      'files': entries
+          .map((e) => {
+                'path': e.path,
+                'size_bytes': e.sizeBytes,
+                'is_directory': e.isDirectory,
+              })
+          .toList(),
+    };
+  }
+
+  Future<Map<String, dynamic>> _playgroundRead(
+    Map<String, dynamic> args,
+  ) async {
+    final path = _arg(args, 'path');
+    final content =
+        await context.playground.readFile(_playgroundUri(), path);
+    return {
+      'ok': true,
+      'path': path,
+      'content': _truncate(content, _maxReadChars),
+      if (content.length > _maxReadChars) 'truncated': true,
+    };
+  }
+
+  Future<Map<String, dynamic>> _playgroundWrite(
+    GeminiFunctionCall call,
+  ) async {
+    final uri = _playgroundUri();
+    final path = _arg(call.args, 'path');
+    final content = call.args['content'];
+    if (content is! String) {
+      throw PlaygroundException('Missing required argument: content');
+    }
+    if (!await _approved(call)) return _declined(call.name);
+    await context.playground.writeFile(uri, path, content);
+    return {'ok': true, 'path': path, 'bytes': utf8.encode(content).length};
+  }
+
+  Future<Map<String, dynamic>> _playgroundEdit(
+    GeminiFunctionCall call,
+  ) async {
+    final uri = _playgroundUri();
+    final path = _arg(call.args, 'path');
+    final oldText = _arg(call.args, 'old_text');
+    final newText = call.args['new_text'] as String? ?? '';
+    if (!await _approved(call)) return _declined(call.name);
+    final content = await context.playground.readFile(uri, path);
+    final index = content.indexOf(oldText);
+    if (index < 0) {
+      throw PlaygroundException(
+        'old_text not found in $path. Read the file first and copy '
+        'the exact text to replace.',
+      );
+    }
+    final updated =
+        content.replaceRange(index, index + oldText.length, newText);
+    await context.playground.writeFile(uri, path, updated);
+    return {'ok': true, 'path': path};
+  }
+
+  Future<Map<String, dynamic>> _playgroundSearch(
+    Map<String, dynamic> args,
+  ) async {
+    final uri = _playgroundUri();
+    final needle = _arg(args, 'query').trim().toLowerCase();
+    if (needle.isEmpty) {
+      throw PlaygroundException('Search query must not be empty.');
+    }
+    const maxHits = 100;
+    final hits = <Map<String, dynamic>>[];
+    for (final entry in await context.playground.listFiles(uri)) {
+      if (hits.length >= maxHits) break;
+      if (entry.isDirectory) continue;
+      if (entry.sizeBytes > 512 * 1024) continue;
+      final lower = entry.path.toLowerCase();
+      if (_binaryExtensions.any(lower.endsWith)) continue;
+      final String content;
+      try {
+        content = await context.playground.readFile(uri, entry.path);
+      } catch (_) {
+        continue; // unreadable / non-UTF-8 file: skip, not fatal
+      }
+      final lines = content.split('\n');
+      for (var i = 0; i < lines.length && hits.length < maxHits; i++) {
+        if (lines[i].toLowerCase().contains(needle)) {
+          hits.add({
+            'path': entry.path,
+            'line': i + 1,
+            'text': _truncate(lines[i].trim(), 300),
+          });
+        }
+      }
+    }
+    return {'ok': true, 'hits': hits};
   }
 
   // ----------------------------------------------------------- github tools

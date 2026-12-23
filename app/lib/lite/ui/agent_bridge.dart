@@ -4,12 +4,16 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../agent_loop.dart';
+import '../gemini_client.dart';
 import '../github_client.dart';
 import '../lite_settings.dart';
+import '../playground_store.dart';
 import '../project_store.dart';
 import 'lite_widgets.dart' show LiteStatusTone;
 
+export '../gemini_client.dart' show GeminiModelInfo;
 export '../lite_settings.dart' show LiteSettings, liteSettingsProvider;
+export '../playground_store.dart' show PlaygroundEntry, PlaygroundException;
 export '../project_store.dart' show LiteProject;
 
 /// Adapter between the Lite UI and the backend under `app/lib/lite/`.
@@ -135,9 +139,12 @@ class LiteBuildInfo {
 }
 
 class LiteAgentBridge {
-  LiteAgentBridge({ProjectStore? store}) : store = store ?? ProjectStore();
+  LiteAgentBridge({ProjectStore? store, PlaygroundStore? playground})
+      : store = store ?? ProjectStore(),
+        playground = playground ?? PlaygroundStore();
 
   final ProjectStore store;
+  final PlaygroundStore playground;
   final Map<String, AgentSession> _sessions = {};
   final Map<String, String> _sessionSettingsKey = {};
 
@@ -162,7 +169,7 @@ class LiteAgentBridge {
   AgentSession _sessionFor(LiteProject project, LiteSettings settings) {
     // A settings change (key/token/model/approval) needs a fresh session;
     // history reloads from disk, so nothing is lost.
-    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}';
+    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}|${settings.playgroundTreeUri}';
     final existing = _sessions[project.id];
     if (existing != null && _sessionSettingsKey[project.id] == key) {
       existing.project = project;
@@ -388,4 +395,54 @@ class LiteAgentBridge {
     final user = await GitHubClient(token: token.trim()).getUser();
     return user.login;
   }
+
+  // --------------------------------------------------------------- models
+
+  /// Fetches the models [apiKey] can use, live from the Gemini API
+  /// (flash first, then pro). Throws a user-readable message on a bad
+  /// key / network failure. Persist ids via
+  /// `LiteSettingsController.setFetchedModelIds`.
+  Future<List<GeminiModelInfo>> fetchGeminiModels(String apiKey) async {
+    final key = apiKey.trim();
+    if (key.isEmpty) {
+      throw StateError('No Gemini API key set. Add your AI Studio key first.');
+    }
+    final client = GeminiClient(apiKey: key, modelId: LiteSettings.defaultModelId);
+    return client.fetchModels();
+  }
+
+  // ----------------------------------------------------------- playground
+
+  /// Opens the system folder picker for the Playground workspace.
+  /// Returns (uri, name), or null when the user cancels. Persist via
+  /// `LiteSettingsController.setPlayground`.
+  Future<({String uri, String name})?> pickPlaygroundFolder() =>
+      playground.pickFolder();
+
+  String _playgroundUri(LiteSettings settings) {
+    final uri = settings.playgroundTreeUri.trim();
+    if (uri.isEmpty) {
+      throw PlaygroundException(
+        'No Playground folder picked. Ask the user to pick a folder in '
+        'Playground first.',
+      );
+    }
+    return uri;
+  }
+
+  /// Recursive listing of the picked Playground folder.
+  Future<List<PlaygroundEntry>> listPlaygroundFiles(LiteSettings settings) =>
+      playground.listFiles(_playgroundUri(settings));
+
+  /// Reads a UTF-8 text file from the Playground folder.
+  Future<String> readPlaygroundFile(LiteSettings settings, String path) =>
+      playground.readFile(_playgroundUri(settings), path);
+
+  /// Creates or overwrites a UTF-8 text file in the Playground folder.
+  Future<void> writePlaygroundFile(
+    LiteSettings settings,
+    String path,
+    String content,
+  ) =>
+      playground.writeFile(_playgroundUri(settings), path, content);
 }

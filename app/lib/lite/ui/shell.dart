@@ -9,6 +9,8 @@ import 'agent_bridge.dart';
 import 'build_page.dart';
 import 'chat_screen.dart';
 import 'lite_widgets.dart';
+import 'model_picker.dart';
+import 'playground_page.dart';
 import 'settings_page.dart';
 
 /// Chat-first shell with a sessions-style drawer (project list +
@@ -150,6 +152,15 @@ class _LiteShellState extends ConsumerState<LiteShell> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LiteSettingsPage(bridge: _bridge)));
   }
 
+  void _openModelPicker() {
+    showLiteModelPicker(context, bridge: _bridge);
+  }
+
+  void _openPlayground() {
+    _scaffoldKey.currentState?.closeDrawer();
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LitePlaygroundPage(bridge: _bridge)));
+  }
+
   void _openBuild() {
     final project = _selected;
     if (project == null) return;
@@ -174,7 +185,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       key: _scaffoldKey,
       backgroundColor: Colors.transparent,
       drawerScrimColor: DshSurfaces.of(context).scrim,
-      drawer: _drawer(context, project),
+      drawer: _drawer(context, project, settings),
       body: AppBackdrop(
         child: Column(
           children: [
@@ -244,7 +255,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
             tier: GlassTier.chrome,
             stadium: true,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            onTap: _openSettings,
+            onTap: _openModelPicker,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -279,7 +290,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
     );
   }
 
-  Widget _drawer(BuildContext context, LiteProject? selected) {
+  Widget _drawer(BuildContext context, LiteProject? selected, LiteSettings settings) {
     final theme = Theme.of(context);
     final width = math.min(320 + MediaQuery.paddingOf(context).left, MediaQuery.sizeOf(context).width - 56);
     const radius = BorderRadius.only(
@@ -390,9 +401,17 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                         onTap: _openBuild,
                       ),
                     LiteListRow(
+                      icon: AppIcons.folder,
+                      title: 'Playground',
+                      subtitle: settings.playgroundName.trim().isEmpty
+                          ? 'Device storage folder pick koro'
+                          : settings.playgroundName,
+                      onTap: _openPlayground,
+                    ),
+                    LiteListRow(
                       icon: AppIcons.settings,
                       title: 'Settings',
-                      subtitle: 'Gemini key, GitHub token, approval',
+                      subtitle: 'Gemini key, model, GitHub token',
                       onTap: _openSettings,
                     ),
                   ],

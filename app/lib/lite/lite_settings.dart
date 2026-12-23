@@ -16,11 +16,23 @@ class LiteSettings {
     this.githubOwner = '',
     this.selectedRepo = '',
     this.fullAuto = false,
+    this.fetchedModelIds = const [],
+    this.playgroundTreeUri = '',
+    this.playgroundName = '',
   });
 
   /// Default Gemini model (see API_SPEC.md §1.2). User-editable in Settings
   /// so a future model deprecation is a settings change, not an app update.
   static const String defaultModelId = 'gemini-3.8-flash';
+
+  /// Shown in the model picker until the user fetches the live list from
+  /// the Gemini API with their own key.
+  static const List<String> fallbackModelIds = [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+  ];
 
   /// False until [LiteSettingsStore.load] has completed once.
   final bool loaded;
@@ -45,8 +57,29 @@ class LiteSettings {
   /// false = ask the user before github_push / build_apk.
   final bool fullAuto;
 
+  /// Model ids fetched from the Gemini API with the user's key.
+  /// Empty = never fetched; the picker falls back to [fallbackModelIds].
+  final List<String> fetchedModelIds;
+
+  /// SAF tree URI of the Playground folder on device storage.
+  /// Empty = no folder picked.
+  final String playgroundTreeUri;
+
+  /// Display name of the Playground folder, for UI / system prompt.
+  final String playgroundName;
+
   bool get hasGeminiKey => geminiApiKey.trim().isNotEmpty;
   bool get hasGithubToken => githubToken.trim().isNotEmpty;
+  bool get hasPlayground => playgroundTreeUri.trim().isNotEmpty;
+
+  /// Models the picker offers: the fetched list when there is one, else
+  /// [fallbackModelIds]. The selected [modelId] is always present (first)
+  /// so the picker can show the current choice even if it is not listed.
+  List<String> get availableModelIds {
+    final base = fetchedModelIds.isEmpty ? fallbackModelIds : fetchedModelIds;
+    if (base.contains(modelId)) return List.unmodifiable(base);
+    return List.unmodifiable([modelId, ...base]);
+  }
 
   /// True when the agent can actually run end to end.
   bool get isConfigured => hasGeminiKey && hasGithubToken;
@@ -59,6 +92,9 @@ class LiteSettings {
     String? githubOwner,
     String? selectedRepo,
     bool? fullAuto,
+    List<String>? fetchedModelIds,
+    String? playgroundTreeUri,
+    String? playgroundName,
   }) {
     return LiteSettings(
       loaded: loaded ?? this.loaded,
@@ -68,6 +104,9 @@ class LiteSettings {
       githubOwner: githubOwner ?? this.githubOwner,
       selectedRepo: selectedRepo ?? this.selectedRepo,
       fullAuto: fullAuto ?? this.fullAuto,
+      fetchedModelIds: fetchedModelIds ?? this.fetchedModelIds,
+      playgroundTreeUri: playgroundTreeUri ?? this.playgroundTreeUri,
+      playgroundName: playgroundName ?? this.playgroundName,
     );
   }
 }
@@ -86,6 +125,9 @@ class LiteSettingsStore {
   static const String _kGithubOwner = 'lite.github_owner';
   static const String _kSelectedRepo = 'lite.selected_repo';
   static const String _kFullAuto = 'lite.full_auto';
+  static const String _kFetchedModelIds = 'lite.fetched_model_ids';
+  static const String _kPlaygroundTreeUri = 'lite.playground_tree_uri';
+  static const String _kPlaygroundName = 'lite.playground_name';
 
   Future<LiteSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -100,6 +142,9 @@ class LiteSettingsStore {
       githubOwner: prefs.getString(_kGithubOwner) ?? '',
       selectedRepo: prefs.getString(_kSelectedRepo) ?? '',
       fullAuto: prefs.getBool(_kFullAuto) ?? false,
+      fetchedModelIds: prefs.getStringList(_kFetchedModelIds) ?? const [],
+      playgroundTreeUri: prefs.getString(_kPlaygroundTreeUri) ?? '',
+      playgroundName: prefs.getString(_kPlaygroundName) ?? '',
     );
   }
 
@@ -144,6 +189,26 @@ class LiteSettingsStore {
   Future<void> setFullAuto(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kFullAuto, value);
+  }
+
+  Future<void> setFetchedModelIds(List<String> ids) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_kFetchedModelIds, ids);
+  }
+
+  Future<void> setPlayground({
+    required String uri,
+    required String name,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kPlaygroundTreeUri, uri.trim());
+    await prefs.setString(_kPlaygroundName, name.trim());
+  }
+
+  Future<void> clearPlayground() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_kPlaygroundTreeUri);
+    await prefs.remove(_kPlaygroundName);
   }
 }
 
@@ -197,6 +262,27 @@ class LiteSettingsController extends Notifier<LiteSettings> {
   Future<void> setFullAuto(bool value) async {
     await _store.setFullAuto(value);
     state = state.copyWith(fullAuto: value);
+  }
+
+  Future<void> setFetchedModelIds(List<String> ids) async {
+    await _store.setFetchedModelIds(ids);
+    state = state.copyWith(fetchedModelIds: List.unmodifiable(ids));
+  }
+
+  Future<void> setPlayground({
+    required String uri,
+    required String name,
+  }) async {
+    await _store.setPlayground(uri: uri, name: name);
+    state = state.copyWith(
+      playgroundTreeUri: uri.trim(),
+      playgroundName: name.trim(),
+    );
+  }
+
+  Future<void> clearPlayground() async {
+    await _store.clearPlayground();
+    state = state.copyWith(playgroundTreeUri: '', playgroundName: '');
   }
 }
 

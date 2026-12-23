@@ -6,6 +6,7 @@ import '../../ui/theme/theme.dart';
 import 'agent_bridge.dart';
 import 'appearance.dart';
 import 'lite_widgets.dart';
+import 'model_picker.dart';
 
 /// Settings: Gemini key, GitHub token, model, owner, approval mode,
 /// appearance, about — SettingsSection/Tile pattern throughout.
@@ -29,6 +30,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   bool _testingToken = false;
   String? _tokenTestResult;
   bool _tokenTestOk = false;
+  bool _fetchingModels = false;
+  String? _fetchModelsResult;
+  bool _fetchModelsOk = false;
 
   @override
   void dispose() {
@@ -88,6 +92,48 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     }
   }
 
+  Future<void> _openModelPicker() async {
+    await showLiteModelPicker(context, bridge: widget.bridge, apiKey: _geminiKey.text);
+    if (!mounted) return;
+    // Keep the advanced manual field in sync with the picked model.
+    setState(() => _modelId.text = ref.read(liteSettingsProvider).modelId);
+  }
+
+  Future<void> _fetchModels() async {
+    final key = _geminiKey.text.trim();
+    if (key.isEmpty) {
+      setState(() {
+        _fetchModelsResult = 'Settings e Gemini API key bosaw age';
+        _fetchModelsOk = false;
+      });
+      return;
+    }
+    setState(() {
+      _fetchingModels = true;
+      _fetchModelsResult = null;
+    });
+    try {
+      // Save first so the fetched list matches the stored key.
+      final controller = ref.read(liteSettingsProvider.notifier);
+      await controller.setGeminiApiKey(key);
+      final models = await widget.bridge.fetchGeminiModels(key);
+      await controller.setFetchedModelIds([for (final model in models) model.id]);
+      if (!mounted) return;
+      setState(() {
+        _fetchModelsResult = '${models.length} models fetched';
+        _fetchModelsOk = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fetchModelsResult = liteReadableError(e);
+        _fetchModelsOk = false;
+      });
+    } finally {
+      if (mounted) setState(() => _fetchingModels = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(liteSettingsProvider);
@@ -119,8 +165,42 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   if (mounted) _saved('Gemini API key');
                 },
               ),
+              LiteSettingsTile(
+                icon: AppIcons.model,
+                tint: 0,
+                title: 'Model',
+                subtitle: settings.modelId,
+                onTap: _openModelPicker,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.refresh,
+                tint: 1,
+                title: 'Fetch models',
+                subtitle:
+                    _fetchModelsResult ??
+                    (settings.fetchedModelIds.isNotEmpty
+                        ? '${settings.fetchedModelIds.length} models fetched'
+                        : 'Key diye live model list ano'),
+                trailing: _fetchingModels
+                    ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(
+                        _fetchModelsResult == null
+                            ? AppIcons.disclosure
+                            : _fetchModelsOk
+                            ? AppIcons.success
+                            : AppIcons.error,
+                        size: 18,
+                        color: _fetchModelsResult == null
+                            ? colors.textTertiary
+                            : _fetchModelsOk
+                            ? colors.success
+                            : colors.danger,
+                      ),
+                chevron: false,
+                onTap: _fetchingModels ? null : _fetchModels,
+              ),
               _TextFieldRow(
-                label: 'Model',
+                label: 'Model ID (advanced)',
                 controller: _modelId,
                 hint: LiteSettings.defaultModelId,
                 onSave: () async {
@@ -260,7 +340,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             title: 'About',
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.0.0'),
+              const LiteInfoRow(label: 'Version', value: '1.1.0'),
               const LiteInfoRow(label: 'License', value: 'AGPL-3.0'),
               LiteSettingsTile(
                 icon: AppIcons.openExternal,

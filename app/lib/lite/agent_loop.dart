@@ -86,12 +86,22 @@ class AgentSession {
     await store.clearChatHistory(project.id);
   }
 
-  String get systemPrompt => buildSystemPrompt(project);
+  String get systemPrompt => buildSystemPrompt(project, settings);
 
-  static String buildSystemPrompt(LiteProject project) {
+  static String buildSystemPrompt(LiteProject project, [LiteSettings? settings]) {
     final repoLine = project.githubRepo == null
         ? 'No GitHub repo yet; github_push creates one automatically.'
         : 'GitHub repo: ${project.githubRepo}';
+    final playgroundLine = (settings?.hasPlayground ?? false)
+        ? 'Playground workspace: the user picked the device folder '
+            '"${settings!.playgroundName}". For files on device storage '
+            'use the playground_* tools (playground_list, playground_read, '
+            'playground_write, playground_edit, playground_search) with '
+            'paths relative to that folder. The plain file tools only see '
+            'the current project.'
+        : 'No Playground folder is picked yet. If the user wants you to '
+            'work with files on device storage, tell them to pick a folder '
+            'in Playground first, then use the playground_* tools.';
     return '''
 You are Lite Agent, an Android coding agent running on the user's phone.
 You write complete, buildable Android projects in Kotlin, push them to
@@ -99,6 +109,7 @@ GitHub with your tools, and build APKs with GitHub Actions. There is no
 local compiler: the GitHub Actions build is the only way to verify code.
 
 Current project: "${project.name}". $repoLine
+$playgroundLine
 
 Workflow:
 1. Explore first when unsure: list_files, read_file, search_code.
@@ -257,8 +268,12 @@ Code rules:
       case 'read_file':
       case 'write_file':
       case 'edit_file':
+      case 'playground_read':
+      case 'playground_write':
+      case 'playground_edit':
         return args['path'] as String? ?? '';
       case 'search_code':
+      case 'playground_search':
         return args['query'] as String? ?? '';
       case 'github_push':
         return args['message'] as String? ?? '';
@@ -279,11 +294,16 @@ Code rules:
       case 'write_file':
       case 'edit_file':
       case 'read_file':
+      case 'playground_write':
+      case 'playground_edit':
+      case 'playground_read':
         return result['path'] as String? ?? 'done';
       case 'list_files':
+      case 'playground_list':
         final files = result['files'];
         return files is List ? '${files.length} files' : 'done';
       case 'search_code':
+      case 'playground_search':
         final hits = result['hits'];
         return hits is List ? '${hits.length} hits' : 'done';
       case 'github_push':

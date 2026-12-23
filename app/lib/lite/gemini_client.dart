@@ -46,6 +46,20 @@ class GeminiTurn {
   final String? finishReason;
 }
 
+/// One model the API key can call with `generateContent`.
+class GeminiModelInfo {
+  const GeminiModelInfo({
+    required this.id,
+    required this.displayName,
+    required this.description,
+  });
+
+  /// Model id without the `models/` prefix, e.g. `gemini-2.5-flash`.
+  final String id;
+  final String displayName;
+  final String description;
+}
+
 /// Executes one tool call, returns the JSON object sent back as the
 /// functionResponse `response` (must be an object, e.g. `{"ok": true}`).
 typedef GeminiToolExecutor = Future<Map<String, dynamic>> Function(
@@ -75,27 +89,81 @@ class GeminiClient {
   /// (without the `models/` prefix). Throws [GeminiException] with a
   /// user-readable message on a bad key.
   Future<List<String>> listModels() async {
-    final http.Response res;
-    try {
-      res = await _http
-          .get(Uri.parse('$_base/models'), headers: _headers)
-          .timeout(_timeout);
-    } on TimeoutException {
-      throw GeminiException('Gemini request timed out. Check your connection.');
-    } on http.ClientException catch (e) {
-      throw GeminiException('Network error talking to Gemini: ${e.message}');
+    final models = await fetchModels();
+    return models.map((m) => m.id).toList();
+  }
+
+  /// Fetches every model this key can call with `generateContent`
+  /// (embedding / image-only models are filtered out), following
+  /// `nextPageToken` pagination. Sorted flash first, then pro, then the
+  /// rest, newer versions first within each group.
+  Future<List<GeminiModelInfo>> fetchModels() async {
+    final found = <GeminiModelInfo>[];
+    String? pageToken;
+    // Bounded loop: the catalogue is a few pages; never spin forever on a
+    // token the server keeps handing back.
+    for (var page = 0; page < 10; page++) {
+      final uri = Uri.parse('$_base/models').replace(queryParameters: {
+        'pageSize': '100',
+        if (pageToken != null) 'pageToken': pageToken,
+      });
+      final http.Response res;
+      try {
+        res = await _http.get(uri, headers: _headers).timeout(_timeout);
+      } on TimeoutException {
+        throw GeminiException(
+          'Gemini request timed out. Check your connection.',
+        );
+      } on http.ClientException catch (e) {
+        throw GeminiException('Network error talking to Gemini: ${e.message}');
+      }
+      if (res.statusCode != 200) {
+        throw GeminiException(_errorMessage(res), statusCode: res.statusCode);
+      }
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final models = decoded['models'];
+      if (models is List) {
+        for (final model in models.whereType<Map<String, dynamic>>()) {
+          final methods = model['supportedGenerationMethods'];
+          if (methods is! List || !methods.contains('generateContent')) {
+            continue;
+          }
+          final id =
+              (model['name'] as String? ?? '').replaceFirst('models/', '');
+          if (id.isEmpty) continue;
+          found.add(GeminiModelInfo(
+            id: id,
+            displayName: model['displayName'] as String? ?? id,
+            description: model['description'] as String? ?? '',
+          ));
+        }
+      }
+      pageToken = decoded['nextPageToken'] as String?;
+      if (pageToken == null || pageToken.isEmpty) break;
     }
-    if (res.statusCode != 200) {
-      throw GeminiException(_errorMessage(res), statusCode: res.statusCode);
-    }
-    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-    final models = decoded['models'];
-    if (models is! List) return [];
-    return models
-        .whereType<Map<String, dynamic>>()
-        .map((m) => (m['name'] as String? ?? '').replaceFirst('models/', ''))
-        .where((name) => name.isNotEmpty)
-        .toList();
+    found.sort(_compareModels);
+    return found;
+  }
+
+  static int _compareModels(GeminiModelInfo a, GeminiModelInfo b) {
+    final group = _modelGroup(a.id).compareTo(_modelGroup(b.id));
+    if (group != 0) return group;
+    final version = _modelVersion(b.id).compareTo(_modelVersion(a.id));
+    if (version != 0) return version;
+    return a.id.compareTo(b.id);
+  }
+
+  /// flash (incl. flash-lite) first, then pro, then everything else.
+  static int _modelGroup(String id) {
+    if (id.contains('flash')) return 0;
+    if (id.contains('pro')) return 1;
+    return 2;
+  }
+
+  /// `gemini-2.5-flash` -> 2.5; unversioned ids sort last in their group.
+  static double _modelVersion(String id) {
+    final match = RegExp(r'gemini-(\d+(?:\.\d+)?)').firstMatch(id);
+    return match == null ? 0 : double.tryParse(match.group(1)!) ?? 0;
   }
 
   /// One `generateContent` turn. [contents] is the full history
