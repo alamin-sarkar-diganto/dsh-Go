@@ -84,3 +84,14 @@ rm -rf .github/scripts .github/ISSUE_TEMPLATE .github/PULL_REQUEST_TEMPLATE.md \
   .github/APPROVED_CONTRIBUTORS .agents
 
 echo "strip done"
+
+# Lite Agent logo: icons ship as base64 text (binary push route unavailable);
+# decode into mipmap densities so launcher/adaptive/splash use the final logo.
+for f in tooling-lite/logo/*.b64; do
+  [ -e "$f" ] || continue
+  base=$(basename "$f" .b64)
+  density=${base%%-*}
+  name=${base#*-}
+  mkdir -p "app/android/app/src/main/res/mipmap-$density"
+  base64 -d "$f" > "app/android/app/src/main/res/mipmap-$density/$name"
+done
