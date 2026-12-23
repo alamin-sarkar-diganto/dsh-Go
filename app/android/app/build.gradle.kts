@@ -32,6 +32,14 @@ android {
     }
 }
 
+dependencies {
+    // Shizuku phone control (shell uid, no root). Accessed by
+    // reflection in ShizukuBridge.kt; the provider entry in the
+    // manifest is what Shizuku actually talks to.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+}
+
 flutter {
     source = "../.."
 }

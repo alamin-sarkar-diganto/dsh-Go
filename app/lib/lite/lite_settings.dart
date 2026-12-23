@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,6 +22,7 @@ class LiteSettings {
     this.playgroundTreeUri = '',
     this.playgroundName = '',
     this.thinkingLevel = defaultThinkingLevel,
+    this.extras = const {},
   });
 
   /// Default Gemini model (see API_SPEC.md §1.2). User-editable in Settings
@@ -92,6 +95,23 @@ class LiteSettings {
   /// thinkingConfig in gemini_client.dart.
   final String thinkingLevel;
 
+  /// v1.2 feature settings (Capability, Appearance, effects, phone
+  /// control, prompts...). String map persisted as JSON; use
+  /// [boolExtra]/[stringExtra] with defaults at call sites.
+  final Map<String, String> extras;
+
+  bool boolExtra(String key, {bool fallback = false}) {
+    final v = extras[key];
+    if (v == null) return fallback;
+    return v == 'true' || v == '1';
+  }
+
+  String stringExtra(String key, {String fallback = ''}) =>
+      extras[key] ?? fallback;
+
+  double doubleExtra(String key, {double fallback = 0}) =>
+      double.tryParse(extras[key] ?? '') ?? fallback;
+
   bool get hasGeminiKey => geminiApiKey.trim().isNotEmpty;
   bool get hasGithubToken => githubToken.trim().isNotEmpty;
   bool get hasPlayground => playgroundTreeUri.trim().isNotEmpty;
@@ -120,6 +140,7 @@ class LiteSettings {
     String? playgroundTreeUri,
     String? playgroundName,
     String? thinkingLevel,
+    Map<String, String>? extras,
   }) {
     return LiteSettings(
       loaded: loaded ?? this.loaded,
@@ -133,6 +154,7 @@ class LiteSettings {
       playgroundTreeUri: playgroundTreeUri ?? this.playgroundTreeUri,
       playgroundName: playgroundName ?? this.playgroundName,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
+      extras: extras ?? this.extras,
     );
   }
 }
@@ -155,6 +177,7 @@ class LiteSettingsStore {
   static const String _kPlaygroundTreeUri = 'lite.playground_tree_uri';
   static const String _kPlaygroundName = 'lite.playground_name';
   static const String _kThinkingLevel = 'lite.thinking_level';
+  static const String _kExtras = 'lite.extras_v12';
 
   Future<LiteSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -174,7 +197,24 @@ class LiteSettingsStore {
       playgroundName: prefs.getString(_kPlaygroundName) ?? '',
       thinkingLevel:
           LiteSettings.normalizeThinkingLevel(prefs.getString(_kThinkingLevel)),
+      extras: _decodeExtras(prefs.getString(_kExtras)),
     );
+  }
+
+  static Map<String, String> _decodeExtras(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry('$k', '$v'));
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> setExtras(Map<String, String> extras) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kExtras, jsonEncode(extras));
   }
 
   Future<void> setGeminiApiKey(String value) async {
@@ -268,6 +308,22 @@ class LiteSettingsController extends Notifier<LiteSettings> {
   /// Re-read everything from storage (e.g. after returning to Settings).
   Future<void> reload() => _load();
 
+  static Map<String, String> _decodeExtras(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry('$k', '$v'));
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<void> setExtras(Map<String, String> extras) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kExtras, jsonEncode(extras));
+  }
+
   Future<void> setGeminiApiKey(String value) async {
     await _store.setGeminiApiKey(value);
     state = state.copyWith(geminiApiKey: value.trim());
@@ -328,6 +384,15 @@ class LiteSettingsController extends Notifier<LiteSettings> {
       thinkingLevel: LiteSettings.normalizeThinkingLevel(value),
     );
   }
+
+  Future<void> setExtra(String key, String value) async {
+    final next = {...state.extras, key: value};
+    await _store.setExtras(next);
+    state = state.copyWith(extras: Map.unmodifiable(next));
+  }
+
+  Future<void> setBoolExtra(String key, bool value) =>
+      setExtra(key, value ? 'true' : 'false');
 }
 
 final liteSettingsStoreProvider = Provider<LiteSettingsStore>(

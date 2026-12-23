@@ -1,6 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'capabilities.dart';
 import 'gemini_client.dart';
 import 'github_client.dart';
 import 'lite_settings.dart';
@@ -42,7 +46,12 @@ class AgentToolContext {
     PlaygroundStore? playground,
     this.approvalCallback,
     this.onProgress,
+    this.mode,
   }) : playground = playground ?? PlaygroundStore();
+
+  /// 'project' or 'playground': chats are fully separate, tools are
+  /// locked to that workspace. Null = legacy mixed behaviour.
+  final String? mode;
 
   final ProjectStore store;
 
@@ -347,12 +356,82 @@ class AgentTools {
         {'query': str('Text to search for')},
         ['query'],
       ),
+      tool(
+        'web_search',
+        'Search the internet from the app (the sandbox has no internet, '
+            'this tool is the internet route). Returns titles, URLs, snippets.',
+        {'query': str('Search query'), 'limit': integer('Max results')},
+        ['query'],
+      ),
+      tool(
+        'fetch_website',
+        'Fetch a website URL and return its readable text.',
+        {'url': str('http(s) URL')},
+        ['url'],
+      ),
+      tool(
+        'plugin_list',
+        'List installed plugins and the DSH market compatibility verdict.',
+        {},
+        [],
+      ),
+      tool(
+        'plugin_install',
+        'Install a prompt/skill plugin from a GitHub repo (owner/repo) or URL. '
+            'Runtime/code plugins are marked incompatible, never faked.',
+        {'source': str('owner/repo or URL')},
+        ['source'],
+      ),
+      tool(
+        'phone_control',
+        'Control the phone: Shizuku shell (ADB-level, shell uid not root) '
+            'when running+permitted, else Accessibility fallback. Actions: '
+            'tap{x,y}, swipe{x1,y1,x2,y2}, type{text}, key{key}, back, home, '
+            'scroll{direction}, open_app{package}, read_screen, screenshot, '
+            'shell{command} (Shizuku only). Cannot bypass lock/secure/banking '
+            'screens. Sensitive actions ask the user first.',
+        {
+          'action': str('tap|swipe|type|key|back|home|scroll|open_app|read_screen|screenshot|shell'),
+          'x': integer('tap x'), 'y': integer('tap y'),
+          'x1': integer('swipe x1'), 'y1': integer('swipe y1'),
+          'x2': integer('swipe x2'), 'y2': integer('swipe y2'),
+          'text': str('text to type'), 'key': str('keyevent name'),
+          'direction': str('up|down'), 'package': str('app package'),
+          'command': str('shell command (Shizuku only)'),
+        },
+        ['action'],
+      ),
+      tool(
+        'zip_export',
+        'Zip the current workspace (project or playground text files) and '
+            'save it to Downloads for sharing.',
+        {'workspace': workspace()},
+        [],
+      ),
+      tool(
+        'undo_last_change',
+        'Undo the last write/edit the agent made (restores previous content).',
+        {},
+        [],
+      ),
     ];
   }
 
   /// Executes one model tool call. Never throws: errors are tool results.
   Future<Map<String, dynamic>> execute(GeminiFunctionCall call) async {
     try {
+      final mode = context.mode;
+      if (mode == 'playground' &&
+          const {'github_push', 'build_apk', 'build_status', 'download_apk',
+            'read_file', 'write_file', 'edit_file', 'list_files', 'search_code'}
+              .contains(call.name)) {
+        return {'ok': false, 'error': 'Playground chat is separate from Project chat. '
+            '${call.name} is a Project tool; tell the user to switch to the Project chat.'};
+      }
+      if (mode == 'project' && call.name.startsWith('playground_')) {
+        return {'ok': false, 'error': 'Project chat is separate from Playground chat. '
+            '${call.name} is a Playground tool; tell the user to switch to the Playground chat.'};
+      }
       switch (call.name) {
         case 'read':
           return await _piRead(call.args);
@@ -398,6 +477,21 @@ class AgentTools {
           return await _playgroundEdit(call);
         case 'playground_search':
           return await _playgroundSearch(call.args);
+        case 'web_search':
+          return await _webSearch(call.args);
+        case 'fetch_website':
+          return await _fetchWebsite(call.args);
+        case 'plugin_list':
+          return await _pluginList();
+        case 'plugin_install':
+          if (!await _approved(call)) return _declined(call.name);
+          return await _pluginInstall(call.args);
+        case 'phone_control':
+          return await _phoneControl(call);
+        case 'zip_export':
+          return await _zipExport(call.args);
+        case 'undo_last_change':
+          return await _undoLast();
         default:
           return {'ok': false, 'error': 'Unknown tool: ${call.name}'};
       }
@@ -635,6 +729,7 @@ class AgentTools {
   };
 
   String _workspaceOf(Map<String, dynamic> args) {
+    if (context.mode != null) return context.mode!;
     final raw = (args['workspace'] as String?)?.trim().toLowerCase();
     if (raw == null || raw.isEmpty) {
       return context.settings.hasPlayground ? 'playground' : 'project';
@@ -730,11 +825,30 @@ class AgentTools {
     return context.store.readFile(context.project.id, path);
   }
 
-  Future<void> _wsWrite(String workspace, String path, String content) {
+  Future<void> _wsWrite(String workspace, String path, String content) async {
+    await _backupForUndo(workspace, path);
     if (workspace == 'playground') {
       return context.playground.writeFile(_playgroundUri(), path, content);
     }
     return context.store.writeFile(context.project.id, path, content);
+  }
+
+  Future<void> _backupForUndo(String workspace, String path) async {
+    try {
+      String? previous;
+      try {
+        previous = await _wsRead(workspace, path);
+      } catch (_) {
+        previous = null;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('lite.undo_v12', jsonEncode({
+        'workspace': workspace,
+        'path': path,
+        'previous': previous,
+        'projectId': context.project.id,
+      }));
+    } catch (_) {}
   }
 
   bool _isBinaryPath(String path) {
@@ -845,7 +959,9 @@ class AgentTools {
     }
     // Playground writes ask first (device storage); project writes keep
     // the existing no-approval behaviour.
-    if (workspace == 'playground' && !await _approved(call)) {
+    if ((workspace == 'playground' ||
+            context.settings.boolExtra('diffPreview', fallback: false)) &&
+        !await _approved(call)) {
       return _declined(call.name);
     }
     await _wsWrite(workspace, path, content);
@@ -1986,5 +2102,111 @@ class AgentTools {
       'run_id': run.id,
       'run_url': run.htmlUrl,
     };
+  }
+
+  // ------------------------------------------------------ v1.2 capabilities
+
+  Future<Map<String, dynamic>> _webSearch(Map<String, dynamic> args) async {
+    if (!context.settings.boolExtra('capWebSearch', fallback: true)) {
+      return {'ok': false, 'error': 'Web Search is off in Settings > Capability.'};
+    }
+    final results = await webSearch(_arg(args, 'query'),
+        limit: _intArg(args, 'limit', 8, min: 1, max: 15));
+    return {'ok': true, 'results': results.map((r) => r.toJson()).toList()};
+  }
+
+  Future<Map<String, dynamic>> _fetchWebsite(Map<String, dynamic> args) async {
+    if (!context.settings.boolExtra('capWebsite', fallback: true)) {
+      return {'ok': false, 'error': 'Website fetch is off in Settings > Capability.'};
+    }
+    final r = await fetchWebsite(_arg(args, 'url'));
+    return {'ok': true, ...r};
+  }
+
+  Future<Map<String, dynamic>> _pluginList() async {
+    final installed = await PluginStore().list();
+    return {
+      'ok': true,
+      'installed': installed.map((p) => p.toJson()).toList(),
+      'market_note': 'DSH market plugins need the DSH runtime host; Lite '
+          'lists them in Settings > Capability with compatibility verdicts.',
+    };
+  }
+
+  Future<Map<String, dynamic>> _pluginInstall(Map<String, dynamic> args) async {
+    if (!context.settings.boolExtra('capPlugins', fallback: true)) {
+      return {'ok': false, 'error': 'Plugins are off in Settings > Capability.'};
+    }
+    final plugin = await PluginStore().install(_arg(args, 'source'));
+    return {'ok': true, 'plugin': plugin.toJson()};
+  }
+
+  Future<Map<String, dynamic>> _phoneControl(GeminiFunctionCall call) async {
+    if (!context.settings.boolExtra('phoneControl', fallback: false)) {
+      return {'ok': false, 'error': 'Phone control is off. Ask the user to '
+          'enable it in Settings > Permission (Shizuku or Accessibility).'};
+    }
+    final action = _arg(call.args, 'action');
+    const sensitive = {'tap', 'swipe', 'type', 'key', 'open_app', 'shell'};
+    if (sensitive.contains(action) && !await _approved(call)) {
+      return _declined(call.name);
+    }
+    final r = await PhoneControl.act(
+      action,
+      call.args,
+      // Two selectable modes: Basic (Accessibility only) vs
+      // ADB/Shizuku (Shizuku shell first, Accessibility fallback).
+      allowShizuku: context.settings.stringExtra('phoneMode', fallback: 'adb') != 'basic' &&
+          context.settings.boolExtra('phoneShizuku', fallback: true),
+      allowAccessibility:
+          context.settings.boolExtra('phoneAccessibility', fallback: true),
+    );
+    final out = Map<String, dynamic>.from(r);
+    if (out['output'] is String) {
+      out['output'] = _truncate(out['output'] as String, 20000);
+    }
+    return {'ok': true, ...out};
+  }
+
+  Future<Map<String, dynamic>> _zipExport(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final entries = await _wsEntries(workspace);
+    final archive = Archive();
+    var count = 0;
+    for (final entry in entries) {
+      if (entry.isDirectory || _isBinaryPath(entry.path)) continue;
+      try {
+        final content = await _wsRead(workspace, entry.path);
+        final bytes = utf8.encode(content);
+        archive.addFile(ArchiveFile(entry.path, bytes.length, bytes));
+        count++;
+      } catch (_) {}
+    }
+    if (count == 0) return {'ok': false, 'error': 'No text files to zip.'};
+    final zip = ZipEncoder().encode(archive);
+    final name = '${ProjectStore.slugify(context.project.name)}-$workspace.zip';
+    final saved = await NativeLite.saveToDownloads(name, zip, 'application/zip');
+    return {'ok': true, 'files': count, 'zip': name, 'saved': saved};
+  }
+
+  Future<Map<String, dynamic>> _undoLast() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('lite.undo_v12');
+    if (raw == null) return {'ok': false, 'error': 'Nothing to undo.'};
+    final data = jsonDecode(raw) as Map<String, dynamic>;
+    final workspace = data['workspace'] as String? ?? 'project';
+    final path = data['path'] as String? ?? '';
+    final previous = data['previous'] as String?;
+    if (previous == null) {
+      return {'ok': false, 'error': '$path was newly created; undo would '
+          'need delete, which is not automatic. Delete it manually if wanted.'};
+    }
+    if (workspace == 'playground') {
+      await context.playground.writeFile(_playgroundUri(), path, previous);
+    } else {
+      await context.store.writeFile(context.project.id, path, previous);
+    }
+    await prefs.remove('lite.undo_v12');
+    return {'ok': true, 'path': path, 'workspace': workspace, 'restored': true};
   }
 }

@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:math' as math;
+
+import 'package:archive/archive.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +12,7 @@ import 'agent_bridge.dart';
 import 'build_page.dart';
 import 'chat_screen.dart';
 import 'lite_widgets.dart';
+import '../capabilities.dart';
 import 'model_picker.dart';
 import 'playground_page.dart';
 import 'settings_page.dart';
@@ -27,6 +31,22 @@ class _LiteShellState extends ConsumerState<LiteShell> {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   List<LiteProject> _projects = [];
   String? _selectedId;
+
+  /// 'project' or 'playground' — the two chats/workspaces never mix.
+  String _mode = 'project';
+  bool _exporting = false;
+
+  /// Distinct pseudo-project so Playground chat history is stored
+  /// separately from every real project chat.
+  static final LiteProject _playgroundProject = LiteProject(
+    id: 'playground-chat',
+    name: 'Playground chat',
+    createdAt: DateTime.fromMillisecondsSinceEpoch(0),
+    updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
+  );
+
+  bool get _isPlayground => _mode == 'playground';
+  LiteProject? get _current => _isPlayground ? _playgroundProject : _selected;
   bool _loading = true;
   String? _loadError;
 
@@ -72,7 +92,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
   }
 
   void _onProjectUpdated(LiteProject updated) {
-    if (!mounted) return;
+    if (!mounted || updated.id == _playgroundProject.id) return;
     setState(() {
       final index = _projects.indexWhere((p) => p.id == updated.id);
       if (index >= 0) {
@@ -95,6 +115,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       setState(() {
         _projects = [project, ..._projects];
         _selectedId = project.id;
+        _mode = 'project';
       });
       _scaffoldKey.currentState?.closeDrawer();
     } catch (e) {
@@ -132,6 +153,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
         setState(() {
           _projects = [fork, ..._projects];
           _selectedId = fork.id;
+          _mode = 'project';
         });
         _scaffoldKey.currentState?.closeDrawer();
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Forked as "${fork.name}"')));
@@ -154,6 +176,121 @@ class _LiteShellState extends ConsumerState<LiteShell> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed: $e')));
+    }
+  }
+
+  /// New chat = fork the current chat as a new session. Playground has
+  /// one folder workspace, so its new chat clears that chat's history
+  /// (after asking) instead of forking files into a project.
+  Future<void> _newChat() async {
+    if (_isPlayground) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('New Playground chat?'),
+          content: const Text('Playground chat history clear hoye jabe. Folder er file thakbe.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('New chat')),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await _bridge.clearChat(_playgroundProject);
+      if (!mounted) return;
+      setState(() => _chatEpoch++);
+      _scaffoldKey.currentState?.closeDrawer();
+      return;
+    }
+    final project = _selected;
+    if (project == null) {
+      await _newProject();
+      return;
+    }
+    try {
+      final fork = await _bridge.forkProject(project);
+      if (!mounted) return;
+      setState(() {
+        _projects = [fork, ..._projects];
+        _selectedId = fork.id;
+        _mode = 'project';
+      });
+      _scaffoldKey.currentState?.closeDrawer();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('New chat: "${fork.name}"')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('New chat failed: $e')));
+    }
+  }
+
+  /// Zip export of the current workspace (project files, or Playground
+  /// text files) into Downloads, with a share action when a path returns.
+  Future<void> _exportZip() async {
+    if (_exporting) return;
+    final settings = ref.read(liteSettingsProvider);
+    setState(() => _exporting = true);
+    try {
+      final archive = Archive();
+      var count = 0;
+      var skipped = 0;
+      final String zipName;
+      if (_isPlayground) {
+        zipName = 'playground.zip';
+        for (final entry in await _bridge.listPlaygroundFiles(settings)) {
+          if (entry.isDirectory) continue;
+          if (entry.sizeBytes > 2 * 1024 * 1024) {
+            skipped++;
+            continue;
+          }
+          try {
+            final text = await _bridge.readPlaygroundFile(settings, entry.path);
+            archive.add(ArchiveFile.bytes(entry.path, utf8.encode(text)));
+            count++;
+          } catch (_) {
+            skipped++;
+          }
+        }
+      } else {
+        final project = _selected;
+        if (project == null) return;
+        zipName = '${project.name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-')}.zip';
+        for (final file in await _bridge.store.listFiles(project.id)) {
+          final bytes = await _bridge.store.readFileBytes(project.id, file.path);
+          archive.add(ArchiveFile.bytes(file.path, bytes));
+          count++;
+        }
+      }
+      if (count == 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Zip korar moto file nai ekhane.')),
+          );
+        }
+        return;
+      }
+      final bytes = ZipEncoder().encode(archive);
+      final saved = await NativeLite.saveToDownloads(zipName, bytes, 'application/zip');
+      if (!mounted) return;
+      _scaffoldKey.currentState?.closeDrawer();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Exported $count files to Downloads/${saved ?? zipName}'
+            '${skipped > 0 ? ' ($skipped skipped: too large / not text)' : ''}',
+          ),
+          action: saved != null && saved.contains('/')
+              ? SnackBarAction(
+                  label: 'Share',
+                  onPressed: () => NativeLite.shareFile(saved, 'application/zip'),
+                )
+              : null,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Zip export failed: $e')));
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -190,7 +327,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(liteSettingsProvider);
-    final project = _selected;
+    final project = _current;
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: Colors.transparent,
@@ -253,7 +390,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               onTap: () => _scaffoldKey.currentState?.openDrawer(),
               child: Text(
-                project?.name ?? 'Lite Agent',
+                _isPlayground ? 'Playground chat' : (project?.name ?? 'Lite Agent'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
@@ -272,7 +409,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                 Icon(AppIcons.model, size: 15, color: theme.colorScheme.onSurfaceVariant),
                 const SizedBox(width: 6),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 110),
+                  constraints: const BoxConstraints(maxWidth: 76),
                   child: Text(
                     settings.modelId,
                     maxLines: 1,
@@ -283,7 +420,29 @@ class _LiteShellState extends ConsumerState<LiteShell> {
               ],
             ),
           ),
-          if (project != null) ...[
+          const SizedBox(width: 8),
+          GlassSurface(
+            tier: GlassTier.chrome,
+            circle: true,
+            onTap: _newChat,
+            child: SizedBox.square(
+              dimension: 40,
+              child: Icon(AppIcons.newChat, size: 20, color: theme.colorScheme.onSurface),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GlassSurface(
+            tier: GlassTier.chrome,
+            circle: true,
+            onTap: _exporting ? null : _exportZip,
+            child: SizedBox.square(
+              dimension: 40,
+              child: _exporting
+                  ? const Padding(padding: EdgeInsets.all(11), child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(AppIcons.archive, size: 20, color: theme.colorScheme.onSurface),
+            ),
+          ),
+          if (project != null && !_isPlayground) ...[
             const SizedBox(width: 8),
             GlassSurface(
               tier: GlassTier.chrome,
@@ -350,7 +509,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                 child: Text(
                   'Projects',
-                  style: theme.textTheme.labelLarge?.copyWith(color: DshColors.of(context).textTertiary),
+                  style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w600),
                 ),
               ),
               Expanded(
@@ -369,7 +528,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                         itemBuilder: (context, index) {
                           final project = _projects[index];
                           final (statusLabel, tone) = liteBuildStatusOf(project);
-                          final isSelected = project.id == selected?.id;
+                          final isSelected = !_isPlayground && project.id == selected?.id;
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 2),
                             child: DecoratedBox(
@@ -387,7 +546,10 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                                 trailing: LiteStatusChip(tone: tone, label: statusLabel),
                                 chevron: false,
                                 onTap: () {
-                                  setState(() => _selectedId = project.id);
+                                  setState(() {
+                                    _selectedId = project.id;
+                                    _mode = 'project';
+                                  });
                                   _scaffoldKey.currentState?.closeDrawer();
                                 },
                                 onLongPress: () => _projectActions(project),
@@ -403,21 +565,43 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (selected != null)
+                    LiteListRow(
+                      icon: AppIcons.chat,
+                      title: 'Playground chat',
+                      subtitle: 'Alada chat, sudhu Playground folder',
+                      selected: _isPlayground,
+                      onTap: () {
+                        setState(() => _mode = 'playground');
+                        _scaffoldKey.currentState?.closeDrawer();
+                      },
+                    ),
+                    LiteListRow(
+                      icon: AppIcons.folder,
+                      title: 'Playground files',
+                      subtitle: settings.playgroundName.trim().isEmpty
+                          ? 'Device storage folder pick koro'
+                          : settings.playgroundName,
+                      onTap: _openPlayground,
+                    ),
+                    LiteListRow(
+                      icon: AppIcons.newChat,
+                      title: 'New chat',
+                      subtitle: 'Fork current chat as a new session',
+                      onTap: _newChat,
+                    ),
+                    LiteListRow(
+                      icon: AppIcons.archive,
+                      title: 'Export zip',
+                      subtitle: _isPlayground ? 'Playground text files to Downloads' : 'Current project to Downloads',
+                      onTap: _exporting ? null : _exportZip,
+                    ),
+                    if (selected != null && !_isPlayground)
                       LiteListRow(
                         icon: AppIcons.working,
                         title: 'Build',
                         subtitle: 'Status, error log and APK',
                         onTap: _openBuild,
                       ),
-                    LiteListRow(
-                      icon: AppIcons.folder,
-                      title: 'Playground',
-                      subtitle: settings.playgroundName.trim().isEmpty
-                          ? 'Device storage folder pick koro'
-                          : settings.playgroundName,
-                      onTap: _openPlayground,
-                    ),
                     LiteListRow(
                       icon: AppIcons.settings,
                       title: 'Settings',

@@ -167,7 +167,7 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
                           settings.fetchedModelIds.isEmpty
                               ? 'Fetch kore tomar key diye live model list ano'
                               : '${settings.fetchedModelIds.length} models fetched',
-                          style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                          style: theme.textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                         ),
                       ],
                     ),
@@ -243,7 +243,7 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
                         child: Text(
                           'No model matches "$_query".',
                           textAlign: TextAlign.center,
-                          style: theme.textTheme.bodyMedium?.copyWith(color: colors.textTertiary),
+                          style: theme.textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                         ),
                       )
                     : Material(

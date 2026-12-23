@@ -20,9 +20,14 @@ class MainActivity : FlutterActivity() {
     /// Result waiting on the ACTION_OPEN_DOCUMENT_TREE picker.
     private var pendingPick: MethodChannel.Result? = null
 
+    /// lite_agent/native channel (v1.2 phone control + native helpers).
+    private lateinit var nativeLite: NativeLiteHandler
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        nativeLite = NativeLiteHandler(this)
+        nativeLite.register(messenger)
 
         MethodChannel(messenger, "lite_agent/install")
             .setMethodCallHandler { call, result ->
@@ -127,6 +132,11 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (::nativeLite.isInitialized &&
+            nativeLite.onActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
         if (requestCode != REQUEST_PICK_FOLDER) return
         val pending = pendingPick ?: return
         pendingPick = null

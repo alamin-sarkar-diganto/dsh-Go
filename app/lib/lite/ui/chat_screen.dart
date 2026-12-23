@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -6,11 +7,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../ui/common/empty_view.dart';
 import '../../ui/theme/theme.dart';
+import '../capabilities.dart';
 import 'agent_bridge.dart';
 
-/// Chat with the agent for one project: user bubbles, assistant plain
-/// markdown, tool rows, approval card, glass composer — the DSH Go chat
-/// structure with the Gemini agent loop behind it.
+/// Chat with the agent for one project (or the separate Playground chat):
+/// user bubbles, assistant markdown on a solid surface card (contrast on
+/// the mist/blue backdrop), expandable tool rows, approval card, live
+/// terminal strip, quick actions, attachments, voice, pet, glass composer.
 class LiteChatScreen extends StatefulWidget {
   const LiteChatScreen({
     super.key,
@@ -20,16 +23,22 @@ class LiteChatScreen extends StatefulWidget {
     required this.onProjectUpdated,
     required this.onOpenSettings,
     required this.onNewProject,
+    this.mode = 'project',
+    this.onNewChat,
+    this.onOpenModelPicker,
   });
 
   final LiteAgentBridge bridge;
-
-  /// Null when no project exists yet.
   final LiteProject? project;
   final LiteSettings settings;
   final ValueChanged<LiteProject> onProjectUpdated;
   final VoidCallback onOpenSettings;
   final VoidCallback onNewProject;
+
+  /// 'project' or 'playground' — separate chats, separate workspaces.
+  final String mode;
+  final VoidCallback? onNewChat;
+  final VoidCallback? onOpenModelPicker;
 
   @override
   State<LiteChatScreen> createState() => _LiteChatScreenState();
@@ -37,20 +46,45 @@ class LiteChatScreen extends StatefulWidget {
 
 class _PendingApproval {
   _PendingApproval(this.toolName, this.args, this.completer);
-
   final String toolName;
   final Map<String, dynamic> args;
   final Completer<bool> completer;
 }
 
+const _quickActions = <(String, String)>[
+  ('Explain this project',
+      'Explain this project: structure, main files, how it works, and anything risky. Do not change code yet.'),
+  ('Find/fix bug',
+      'Find the most likely bug in this project, explain the root cause, then fix it with the smallest safe change.'),
+  ('Add test',
+      'Add a focused test for the most important untested behavior in this project, and explain how to run it.'),
+  ('Review change',
+      'Review the current state / latest change of this project like a code reviewer: bugs, risks, missing tests. Do not edit yet.'),
+];
+
 class _LiteChatScreenState extends State<LiteChatScreen> {
   final _composer = TextEditingController();
   final _scroll = ScrollController();
   List<LiteChatItem> _items = [];
+  List<Map<String, dynamic>> _attachments = [];
+  List<String> _activity = [];
   bool _loadingHistory = true;
   bool _running = false;
+  bool _terminalOpen = true;
   _PendingApproval? _approval;
   StreamSubscription<LiteAgentEvent>? _subscription;
+
+  bool get _isPlayground => widget.mode == 'playground';
+  double get _chatSize => widget.settings.doubleExtra('chatSize', fallback: 16).clamp(12, 22).toDouble();
+  bool _fx(String key, {bool fallback = false}) => widget.settings.boolExtra(key, fallback: fallback);
+
+  int get _approxTokens {
+    var chars = _composer.text.length;
+    for (final item in _items) {
+      chars += item.text.length + (item.toolDetail?.length ?? 0);
+    }
+    return (chars / 4).ceil();
+  }
 
   @override
   void initState() {
@@ -66,10 +100,12 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   @override
   void didUpdateWidget(LiteChatScreen old) {
     super.didUpdateWidget(old);
-    if (old.project?.id != widget.project?.id) {
+    if (old.project?.id != widget.project?.id || old.mode != widget.mode) {
       _subscription?.cancel();
       _running = false;
       _approval = null;
+      _attachments = [];
+      _activity = [];
       _loadHistory();
     }
   }
@@ -125,6 +161,13 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     });
   }
 
+  void _logActivity(String line) {
+    final clean = line.trim();
+    if (clean.isEmpty) return;
+    _activity = [..._activity, clean];
+    if (_activity.length > 40) _activity = _activity.sublist(_activity.length - 40);
+  }
+
   Future<bool> _askApproval(String toolName, Map<String, dynamic> args) {
     final completer = Completer<bool>();
     setState(() => _approval = _PendingApproval(toolName, args, completer));
@@ -139,16 +182,79 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     if (!approval.completer.isCompleted) approval.completer.complete(allowed);
   }
 
-  void _send() {
-    final project = widget.project;
-    final text = _composer.text.trim();
-    if (project == null || text.isEmpty || _running) return;
-    if (!widget.settings.loaded) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Settings are still loading — try again in a moment.')),
-      );
+  void _snack(String message) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _attach() async {
+    try {
+      final picked = await NativeLite.pickFiles();
+      if (!mounted || picked.isEmpty) return;
+      setState(() => _attachments = [..._attachments, ...picked]);
+    } catch (e) {
+      _snack('File pick failed: $e');
+    }
+  }
+
+  Future<void> _shareAttachment(Map<String, dynamic> file) async {
+    final target = '${file['path'] ?? file['uri'] ?? ''}';
+    if (target.isEmpty) {
+      _snack('Ei file ta share korar moto path/uri nai.');
       return;
     }
+    try {
+      final ok = await NativeLite.shareFile(target, '${file['mime'] ?? '*/*'}');
+      if (!ok) _snack('Share khula gelo na.');
+    } catch (e) {
+      _snack('Share failed: $e');
+    }
+  }
+
+  Future<void> _voice() async {
+    try {
+      final text = await NativeLite.voiceInput();
+      if (!mounted || text == null || text.trim().isEmpty) return;
+      final current = _composer.text.trim();
+      _composer.text = current.isEmpty ? text.trim() : '$current ${text.trim()}';
+      _composer.selection = TextSelection.collapsed(offset: _composer.text.length);
+    } catch (e) {
+      _snack('Voice input failed: $e');
+    }
+  }
+
+  void _stop() {
+    final project = widget.project;
+    _subscription?.cancel();
+    _subscription = null;
+    if (project != null) widget.bridge.cancelAgent(project);
+    if (_approval != null && !_approval!.completer.isCompleted) {
+      _approval!.completer.complete(false);
+    }
+    setState(() {
+      _approval = null;
+      _running = false;
+      _logActivity('■ stopped by user');
+      _items = [..._items, LiteChatItem(kind: LiteChatKind.progress, text: 'Stopped.')];
+    });
+    _scrollToBottom();
+  }
+
+  void _send([String? preset]) {
+    final project = widget.project;
+    var text = (preset ?? _composer.text).trim();
+    if (project == null || _running) return;
+    if (text.isEmpty && _attachments.isEmpty) return;
+    if (text.isEmpty) text = 'Attached file(s) dekho ar sei onujayi kaj koro.';
+    if (!widget.settings.loaded) {
+      _snack('Settings are still loading — try again in a moment.');
+      return;
+    }
+    final attachments = List<Map<String, dynamic>>.from(_attachments);
+    final attachmentNote = attachments.isEmpty
+        ? ''
+        : '\n\n[Attachments: ${attachments.map((f) => '${f['name'] ?? 'file'} (${f['mime'] ?? 'unknown'}, ${f['size'] ?? '?'} bytes)').join(', ')}. '
+              'Images are reference images — look at them and match what they show.]';
+    final message = '$text$attachmentNote';
     if (!widget.settings.hasGeminiKey) {
       setState(() {
         _items = [
@@ -166,17 +272,28 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     }
     _composer.clear();
     setState(() {
+      _attachments = [];
+      _activity = [];
+      _logActivity('> $text');
       _items = [..._items, LiteChatItem(kind: LiteChatKind.user, text: text)];
       _running = true;
     });
     _scrollToBottom();
     _subscription = widget.bridge
-        .runAgent(project: project, settings: widget.settings, message: text, approval: _askApproval)
+        .runAgent(
+          project: project,
+          settings: widget.settings,
+          message: message,
+          approval: _askApproval,
+          attachments: attachments,
+          mode: widget.mode,
+        )
         .listen(
           _onEvent,
           onError: (Object e) {
             if (!mounted) return;
             setState(() {
+              _logActivity('error: $e');
               _items = [..._items, LiteChatItem(kind: LiteChatKind.error, text: e.toString())];
               _running = false;
             });
@@ -196,21 +313,23 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       switch (event) {
         case LiteAssistantText(:final text):
           if (text.trim().isNotEmpty) {
+            _logActivity(text.trim().split('\n').first);
             _items = [..._items, LiteChatItem(kind: LiteChatKind.assistant, text: text)];
           }
         case LiteToolStarted(:final toolName, :final detail):
+          _logActivity('\$ $toolName ${detail.trim()}');
           _items = [
             ..._items,
             LiteChatItem(kind: LiteChatKind.tool, toolName: toolName, toolDetail: detail.isEmpty ? null : detail),
           ];
         case LiteToolFinished(:final toolName, :final ok, :final summary):
-          // Pair with the latest running row of the same tool.
+          _logActivity('${ok ? '✓' : '✗'} $toolName $summary');
           var paired = false;
           for (final item in _items.reversed) {
             if (item.kind == LiteChatKind.tool && item.toolName == toolName && item.toolOk == null) {
               item.toolOk = ok;
               if (summary.isNotEmpty) {
-                item.toolDetail = item.toolDetail == null ? summary : '${item.toolDetail} · $summary';
+                item.toolDetail = item.toolDetail == null ? summary : '${item.toolDetail}\n$summary';
               }
               paired = true;
               break;
@@ -223,24 +342,24 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
             ];
           }
         case LiteProgress(:final message):
-          // Progress replaces the previous progress line instead of stacking.
+          _logActivity(message);
           if (_items.isNotEmpty && _items.last.kind == LiteChatKind.progress) {
             _items.last.text = message;
           } else {
             _items = [..._items, LiteChatItem(kind: LiteChatKind.progress, text: message)];
           }
         case LiteAgentError(:final message):
+          _logActivity('error: $message');
           _items = [..._items, LiteChatItem(kind: LiteChatKind.error, text: message)];
         case LiteAgentDone(:final finalText, :final project):
-          // The closing text usually already arrived as assistant text;
-          // only add it when it is new.
+          _logActivity('done');
           final alreadyShown = _items.any(
             (i) => i.kind == LiteChatKind.assistant && i.text.trim() == finalText.trim(),
           );
           if (finalText.trim().isNotEmpty && !alreadyShown) {
             _items = [..._items, LiteChatItem(kind: LiteChatKind.assistant, text: finalText)];
           }
-          widget.onProjectUpdated(project);
+          if (!_isPlayground) widget.onProjectUpdated(project);
       }
     });
     _scrollToBottom();
@@ -260,54 +379,80 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
         ),
       );
     }
-    return Column(
+    final edgeBlur = _fx('edgeBlur');
+    return Stack(
       children: [
-        Expanded(
-          child: _loadingHistory
-              ? const Center(child: CircularProgressIndicator())
-              : _items.isEmpty && _approval == null
-              ? _emptyState(context, project)
-              : ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(AppSpace.gutter, 8, AppSpace.gutter, 16),
-                  itemCount: _items.length + (_approval == null ? 0 : 1) + (_running && _approval == null ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index < _items.length) {
-                      return _ChatRow(item: _items[index]);
-                    }
-                    if (_approval != null) {
-                      return _ApprovalCard(
-                        toolName: _approval!.toolName,
-                        args: _approval!.args,
-                        onAllow: () => _resolveApproval(true),
-                        onDeny: () => _resolveApproval(false),
-                      );
-                    }
-                    return const _WorkingRow();
-                  },
-                ),
+        Column(
+          children: [
+            Expanded(
+              child: _loadingHistory
+                  ? const Center(child: CircularProgressIndicator())
+                  : _items.isEmpty && _approval == null
+                  ? _emptyState(context, project)
+                  : ListView.builder(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(AppSpace.gutter, 8, AppSpace.gutter, 16),
+                      itemCount:
+                          _items.length + (_approval == null ? 0 : 1) + (_running && _approval == null ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (index < _items.length) {
+                          return _ChatRow(
+                            item: _items[index],
+                            chatSize: _chatSize,
+                            collapseWhenDone: widget.settings.boolExtra('collapseSteps', fallback: true),
+                          );
+                        }
+                        if (_approval != null) {
+                          return _ApprovalCard(
+                            toolName: _approval!.toolName,
+                            args: _approval!.args,
+                            onAllow: () => _resolveApproval(true),
+                            onDeny: () => _resolveApproval(false),
+                          );
+                        }
+                        return _WorkingRow(
+                          shimmer: _fx('shimmer', fallback: true),
+                          blink: _fx('blinkingText'),
+                          scramble: _fx('textScramble'),
+                        );
+                      },
+                    ),
+            ),
+            _aboveComposer(context),
+            _composerBar(context),
+          ],
         ),
-        _composerBar(context),
+        if (edgeBlur) ...[
+          const Positioned(top: 0, left: 0, right: 0, child: _EdgeBlur(top: true)),
+          const Positioned(bottom: 0, left: 0, right: 0, child: _EdgeBlur(top: false)),
+        ],
       ],
     );
   }
 
   Widget _emptyState(BuildContext context, LiteProject project) {
-    const suggestions = [
-      'Build a todo app with local storage',
-      'Build a habit tracker app',
-      'Build a notes app with search',
-    ];
+    final suggestions = _isPlayground
+        ? const [
+            'Playground folder er file gula list kore bolo ki ki ache',
+            'Ekta notes.md banaw playground e',
+            'Playground er code review koro',
+          ]
+        : const [
+            'Build a todo app with local storage',
+            'Build a habit tracker app',
+            'Build a notes app with search',
+          ];
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.gutter, vertical: 24),
       child: Column(
         children: [
           EmptyView(
             icon: AppIcons.chat,
-            title: 'What should we build?',
-            message:
-                'Describe the app for "${project.name}". Lite Agent writes the code, '
-                'pushes it to GitHub and builds the APK with GitHub Actions.',
+            title: _isPlayground ? 'Playground chat' : 'What should we build?',
+            message: _isPlayground
+                ? 'Ei chat sudhu Playground folder niye kaj korbe. Project chat alada, mix hobe na.'
+                : 'Describe the app for "${project.name}". Lite Agent writes the code, '
+                      'pushes it to GitHub and builds the APK with GitHub Actions.',
           ),
           const SizedBox(height: 20),
           Wrap(
@@ -324,7 +469,12 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                     _composer.text = suggestion;
                     _composer.selection = TextSelection.collapsed(offset: suggestion.length);
                   },
-                  child: Text(suggestion, style: Theme.of(context).textTheme.labelLarge),
+                  child: Text(
+                    suggestion,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -341,79 +491,340 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     );
   }
 
+  Widget _aboveComposer(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dynamic = _fx('dynamicToolbar', fallback: true);
+    final animate = _fx('interfaceAnimation', fallback: true);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.floatInset, 2, AppSpace.floatInset, 0),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  if (widget.settings.boolExtra('pets', fallback: true)) ...[
+                    _Pet(running: _running, animate: animate || _fx('liquidMotion')),
+                    const SizedBox(width: 8),
+                  ],
+                  GlassSurface(
+                    tier: GlassTier.pill,
+                    stadium: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    onTap: widget.onOpenModelPicker,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(AppIcons.model, size: 14, color: scheme.onSurface),
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 84),
+                          child: Text(
+                            widget.settings.modelId,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(_approxTokens >= 1000 ? '~${(_approxTokens / 1000).toStringAsFixed(1)}k tok' : '~$_approxTokens tok', style: AppType.monoLabel(color: scheme.onSurfaceVariant)),
+                  if (widget.onNewChat != null) ...[
+                    const SizedBox(width: 8),
+                    GlassSurface(
+                      tier: GlassTier.pill,
+                      stadium: true,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      onTap: _running ? null : widget.onNewChat,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(AppIcons.newChat, size: 14, color: scheme.onSurface),
+                          const SizedBox(width: 5),
+                          Text('New chat', style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              AnimatedSize(
+                duration: dynamic && animate ? AppMotion.of(context, AppMotion.standard) : Duration.zero,
+                curve: AppMotion.std,
+                alignment: Alignment.topCenter,
+                child: _running
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final (label, prompt) in _quickActions) ...[
+                                GlassSurface(
+                                  tier: GlassTier.pill,
+                                  stadium: true,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                                  onTap: () => _send(prompt),
+                                  child: Text(
+                                    label,
+                                    style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+              ),
+              if (_attachments.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
+                    ],
+                  ),
+                ),
+              if (_activity.isNotEmpty || _running) _terminalStrip(context),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _attachmentChip(BuildContext context, Map<String, dynamic> file, int index) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final name = '${file['name'] ?? 'file'}';
+    final mime = '${file['mime'] ?? ''}';
+    final size = (file['size'] as num?)?.toInt();
+    final sizeLabel = size == null
+        ? ''
+        : size >= 1024 * 1024
+        ? ' · ${(size / 1048576).toStringAsFixed(1)} MB'
+        : ' · ${(size / 1024).toStringAsFixed(0)} KB';
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: scheme.surfaceContainerLowest.withValues(alpha: 0.95),
+        shape: AppShape.outlined(scheme.outlineVariant, radius: AppShape.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(mime.startsWith('image/') ? AppIcons.image : AppIcons.document, size: 16, color: scheme.onSurface),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 160),
+              child: Text(
+                '$name$sizeLabel',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(AppIcons.share, size: 16),
+              color: scheme.onSurfaceVariant,
+              tooltip: 'Share',
+              onPressed: () => _shareAttachment(file),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(AppIcons.close, size: 16),
+              color: scheme.onSurfaceVariant,
+              tooltip: 'Remove',
+              onPressed: () => setState(() => _attachments = [..._attachments]..removeAt(index)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _terminalStrip(BuildContext context) {
+    final colors = DshColors.of(context);
+    final lines = _terminalOpen
+        ? _activity.sublist(math.max(0, _activity.length - 6))
+        : _activity.sublist(math.max(0, _activity.length - 1));
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: colors.codeWellBg,
+          shape: AppShape.outlined(colors.codeWellBorder, radius: AppShape.md),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Icon(AppIcons.terminal, size: 14, color: colors.codeWellFg),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      _running ? 'Live activity' : 'Activity',
+                      style: AppType.monoLabel(color: colors.codeWellFg, weight: FontWeight.w600),
+                    ),
+                  ),
+                  if (_running)
+                    SizedBox.square(
+                      dimension: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: colors.codeWellFg),
+                    ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(_terminalOpen ? AppIcons.collapse : AppIcons.expand, size: 16),
+                    color: colors.codeWellFg,
+                    tooltip: _terminalOpen ? 'Collapse terminal' : 'Expand terminal',
+                    onPressed: () => setState(() => _terminalOpen = !_terminalOpen),
+                  ),
+                ],
+              ),
+              for (final line in lines)
+                Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppType.monoSmall(color: colors.codeWellFg)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _composerBar(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
-    final canSend = !_running && _composer.text.trim().isNotEmpty;
+    final canSend = !_running && (_composer.text.trim().isNotEmpty || _attachments.isNotEmpty);
+    final glass = _fx('glassBar', fallback: true);
+    final animate = _fx('interfaceAnimation', fallback: true);
+    final liquid = _fx('liquidMotion');
+    final inner = Padding(
+      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          IconButton(
+            icon: const Icon(AppIcons.add, size: 20),
+            color: scheme.onSurface,
+            tooltip: 'Attach file (any format, up to 5 GB)',
+            onPressed: _running ? null : _attach,
+          ),
+          IconButton(
+            icon: const Icon(AppIcons.voice, size: 20),
+            color: scheme.onSurface,
+            tooltip: 'Voice input',
+            onPressed: _running ? null : _voice,
+          ),
+          Expanded(
+            child: TextField(
+              controller: _composer,
+              minLines: 1,
+              maxLines: 5,
+              textInputAction: TextInputAction.newline,
+              style: theme.textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.45, color: scheme.onSurface),
+              decoration: InputDecoration(
+                hintText: _isPlayground ? 'Message Playground chat…' : 'Message Lite Agent…',
+                hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                  fontSize: 15,
+                  height: 1.45,
+                  color: scheme.onSurfaceVariant,
+                ),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(vertical: 9),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Semantics(
+            button: true,
+            enabled: _running || canSend,
+            label: _running ? 'Stop' : 'Send',
+            child: GestureDetector(
+              onTap: _running ? _stop : (canSend ? () => _send() : null),
+              child: AnimatedContainer(
+                duration: animate ? AppMotion.of(context, AppMotion.quick) : Duration.zero,
+                curve: liquid ? Curves.elasticOut : AppMotion.std,
+                width: _running && liquid ? 42 : 36,
+                height: 36,
+                decoration: ShapeDecoration(
+                  color: _running
+                      ? DshColors.of(context).danger
+                      : canSend
+                      ? scheme.primary
+                      : scheme.onSurface.withValues(alpha: 0.12),
+                  shape: const StadiumBorder(),
+                ),
+                child: Icon(
+                  _running ? AppIcons.stopGenerating : AppIcons.send,
+                  size: 20,
+                  color: _running
+                      ? DshColors.of(context).onDanger
+                      : canSend
+                      ? scheme.onPrimary
+                      : scheme.onSurface.withValues(alpha: 0.45),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return Padding(
-      padding: EdgeInsets.fromLTRB(AppSpace.floatInset, 4, AppSpace.floatInset, bottomPad + 12),
+      padding: EdgeInsets.fromLTRB(AppSpace.floatInset, 0, AppSpace.floatInset, bottomPad + 12),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: AppSpace.floatingWidth),
-          child: GlassSurface(
-            tier: GlassTier.chrome,
-            borderRadius: AppShape.radiusXl,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 6, 6, 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _composer,
-                      minLines: 1,
-                      maxLines: 5,
-                      textInputAction: TextInputAction.newline,
-                      style: theme.textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.45),
-                      decoration: InputDecoration(
-                        hintText: 'Message Lite Agent…',
-                        hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                          fontSize: 15,
-                          height: 1.45,
-                          color: DshColors.of(context).textTertiary,
-                        ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(vertical: 9),
-                      ),
-                    ),
+          child: glass
+              ? GlassSurface(tier: GlassTier.chrome, borderRadius: AppShape.radiusXl, child: inner)
+              : DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: scheme.surfaceContainerLowest,
+                    shape: AppShape.outlined(scheme.outlineVariant, radius: AppShape.xl),
                   ),
-                  const SizedBox(width: 6),
-                  Semantics(
-                    button: true,
-                    enabled: canSend,
-                    label: _running ? 'Agent is working' : 'Send',
-                    child: GestureDetector(
-                      onTap: canSend ? _send : null,
-                      child: AnimatedContainer(
-                        duration: AppMotion.of(context, AppMotion.quick),
-                        curve: AppMotion.std,
-                        width: 36,
-                        height: 36,
-                        decoration: ShapeDecoration(
-                          color: canSend ? scheme.primary : scheme.onSurface.withValues(alpha: 0.12),
-                          shape: const StadiumBorder(),
-                        ),
-                        child: _running
-                            ? Padding(
-                                padding: const EdgeInsets.all(9),
-                                child: CircularProgressIndicator(strokeWidth: 2, color: scheme.onSurfaceVariant),
-                              )
-                            : Icon(
-                                AppIcons.send,
-                                size: 20,
-                                color: canSend ? scheme.onPrimary : scheme.onSurface.withValues(alpha: 0.38),
-                              ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                  child: inner,
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EdgeBlur extends StatelessWidget {
+  const _EdgeBlur({required this.top});
+  final bool top;
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = Theme.of(context).colorScheme.surface;
+    return IgnorePointer(
+      child: Container(
+        height: 36,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+            end: top ? Alignment.bottomCenter : Alignment.topCenter,
+            colors: [surface.withValues(alpha: 0.55), surface.withValues(alpha: 0)],
           ),
         ),
       ),
@@ -421,23 +832,135 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   }
 }
 
-class _WorkingRow extends StatelessWidget {
-  const _WorkingRow();
+class _Pet extends StatefulWidget {
+  const _Pet({required this.running, required this.animate});
+  final bool running;
+  final bool animate;
+
+  @override
+  State<_Pet> createState() => _PetState();
+}
+
+class _PetState extends State<_Pet> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _controller.repeat(reverse: true);
+  }
+
+  @override
+  void didUpdateWidget(_Pet old) {
+    super.didUpdateWidget(old);
+    if (widget.animate && !_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    } else if (!widget.animate && _controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final bob = widget.animate ? math.sin(_controller.value * math.pi) * (widget.running ? 4 : 2) : 0.0;
+        return Transform.translate(offset: Offset(0, -bob), child: child);
+      },
+      child: Semantics(
+        label: widget.running ? 'Pet, agent is working' : 'Pet',
+        child: DecoratedBox(
+          decoration: ShapeDecoration(color: scheme.primaryContainer, shape: const CircleBorder()),
+          child: SizedBox.square(
+            dimension: 34,
+            child: Icon(AppIcons.pet, size: 19, color: scheme.onPrimaryContainer),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkingRow extends StatefulWidget {
+  const _WorkingRow({required this.shimmer, required this.blink, required this.scramble});
+  final bool shimmer;
+  final bool blink;
+  final bool scramble;
+
+  @override
+  State<_WorkingRow> createState() => _WorkingRowState();
+}
+
+class _WorkingRowState extends State<_WorkingRow> {
+  Timer? _timer;
+  int _tick = 0;
+  static const _glyphs = r'!<>-_\/[]{}=+*^?#';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.shimmer || widget.blink || widget.scramble) {
+      _timer = Timer.periodic(const Duration(milliseconds: 160), (_) {
+        if (mounted) setState(() => _tick++);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  String get _label {
+    const base = 'Working';
+    if (widget.scramble) {
+      final chars = base.split('');
+      for (var i = 0; i < chars.length; i++) {
+        if ((_tick + i) % 4 == 0) chars[i] = _glyphs[(_tick * 3 + i * 5) % _glyphs.length];
+      }
+      return '${chars.join()}…';
+    }
+    return '$base${'.' * (1 + _tick % 3)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final opacity = widget.blink
+        ? (_tick.isEven ? 1.0 : 0.25)
+        : widget.shimmer
+        ? 0.55 + 0.45 * (0.5 + 0.5 * math.sin(_tick * 0.9))
+        : 1.0;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
           SizedBox.square(
             dimension: 14,
-            child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).colorScheme.primary),
+            child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
           ),
           const SizedBox(width: 10),
-          Text(
-            'Working…',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+          Opacity(
+            opacity: opacity,
+            child: Text(
+              _label,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
         ],
       ),
@@ -446,15 +969,18 @@ class _WorkingRow extends StatelessWidget {
 }
 
 class _ChatRow extends StatelessWidget {
-  const _ChatRow({required this.item});
-
+  const _ChatRow({required this.item, required this.chatSize, required this.collapseWhenDone});
   final LiteChatItem item;
+  final double chatSize;
+  final bool collapseWhenDone;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final surfaces = DshSurfaces.of(context);
     final colors = DshColors.of(context);
+    final scale = chatSize / 16;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: AppSpace.readingWidth),
@@ -472,7 +998,7 @@ class _ChatRow extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       child: SelectableText(
                         item.text,
-                        style: AppType.chatBody(context, color: surfaces.onUserBubble),
+                        style: AppType.chatBody(context, scale: scale, color: surfaces.onUserBubble),
                       ),
                     ),
                   ),
@@ -484,30 +1010,39 @@ class _ChatRow extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: AppSpace.inTurn),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: GptMarkdown(
-                item.text,
-                style: AppType.chatBody(context),
-                followLinkColor: false,
-                onLinkTap: (url, title) {
-                  final uri = Uri.tryParse(url);
-                  if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
-                    launchUrl(uri, mode: LaunchMode.externalApplication);
-                  }
-                },
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: scheme.surfaceContainerLowest.withValues(alpha: 0.96),
+                  shape: AppShape.outlined(scheme.outlineVariant, radius: AppShape.lg),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: GptMarkdown(
+                    item.text,
+                    style: AppType.chatBody(context, scale: scale, color: scheme.onSurface),
+                    followLinkColor: false,
+                    onLinkTap: (url, title) {
+                      final uri = Uri.tryParse(url);
+                      if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
+                        launchUrl(uri, mode: LaunchMode.externalApplication);
+                      }
+                    },
+                  ),
+                ),
               ),
             ),
           ),
-          LiteChatKind.tool => _ToolRow(item: item),
+          LiteChatKind.tool => _ToolRow(item: item, collapseWhenDone: collapseWhenDone),
           LiteChatKind.progress => Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
             child: Row(
               children: [
-                Icon(AppIcons.loading, size: 14, color: colors.textTertiary),
+                Icon(AppIcons.loading, size: 14, color: scheme.onSurfaceVariant),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     item.text,
-                    style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                 ),
               ],
@@ -541,19 +1076,19 @@ class _ChatRow extends StatelessWidget {
   }
 }
 
-/// Tool-call row: sm-radius icon block + tool name + detail + status,
-/// expandable to a mono detail well (tool_row pattern, 32dp single line).
 class _ToolRow extends StatefulWidget {
-  const _ToolRow({required this.item});
-
+  const _ToolRow({required this.item, required this.collapseWhenDone});
   final LiteChatItem item;
+  final bool collapseWhenDone;
 
   @override
   State<_ToolRow> createState() => _ToolRowState();
 }
 
 class _ToolRowState extends State<_ToolRow> {
-  bool _expanded = false;
+  bool? _expandedOverride;
+
+  bool get _expanded => _expandedOverride ?? !(widget.collapseWhenDone && widget.item.toolOk != null);
 
   (IconData, ToolTone) get _glyph => switch (widget.item.toolName) {
     'read_file' => (AppIcons.document, ToolTone.read),
@@ -561,6 +1096,8 @@ class _ToolRowState extends State<_ToolRow> {
     'edit_file' => (AppIcons.edit, ToolTone.edit),
     'list_files' => (AppIcons.folder, ToolTone.read),
     'search_code' => (AppIcons.search, ToolTone.search),
+    'web_search' => (AppIcons.webSearch, ToolTone.web),
+    'fetch_website' => (AppIcons.web, ToolTone.web),
     'github_push' => (AppIcons.uploadToHost, ToolTone.web),
     'build_apk' => (AppIcons.working, ToolTone.terminal),
     'build_status' => (AppIcons.timeline, ToolTone.plan),
@@ -571,98 +1108,106 @@ class _ToolRowState extends State<_ToolRow> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
     final item = widget.item;
     final (icon, tone) = _glyph;
     final (container, onContainer) = colors.tool(tone);
-    final detail = item.toolDetail;
-    final expandable = detail != null && detail.length > 60;
+    final detail = (item.toolDetail ?? '').trim();
+    final firstLine = detail.isEmpty ? '' : detail.split('\n').first;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            onTap: expandable ? () => setState(() => _expanded = !_expanded) : null,
-            borderRadius: AppShape.radiusSm,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 32),
-              child: Row(
-                children: [
-                  DecoratedBox(
-                    decoration: ShapeDecoration(
-                      color: container,
-                      shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusSm),
-                    ),
-                    child: SizedBox.square(
-                      dimension: 24,
-                      child: Icon(icon, size: 14, color: onContainer),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    item.toolName ?? 'tool',
-                    style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  if (detail != null && detail.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        detail,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppType.monoSmall(color: colors.textTertiary),
-                      ),
-                    ),
-                  ] else
-                    const Spacer(),
-                  const SizedBox(width: 8),
-                  if (item.toolOk == null)
-                    SizedBox.square(
-                      dimension: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: theme.colorScheme.primary),
-                    )
-                  else
-                    Icon(
-                      item.toolOk! ? AppIcons.done : AppIcons.failed,
-                      size: 16,
-                      color: item.toolOk! ? colors.success : colors.danger,
-                    ),
-                  if (expandable)
-                    Icon(
-                      _expanded ? AppIcons.collapse : AppIcons.expand,
-                      size: 16,
-                      color: colors.textTertiary,
-                    ),
-                ],
-              ),
-            ),
-          ),
-          if (_expanded && detail != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(34, 4, 0, 6),
-              child: DecoratedBox(
-                decoration: ShapeDecoration(
-                  color: colors.codeWellBg,
-                  shape: AppShape.outlined(colors.codeWellBorder, radius: AppShape.md),
-                ),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: scheme.surfaceContainerLowest.withValues(alpha: 0.88),
+          shape: AppShape.outlined(scheme.outlineVariant, radius: AppShape.md),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: () => setState(() => _expandedOverride = !_expanded),
+              borderRadius: AppShape.radiusMd,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
                 child: Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: SelectableText(detail, style: AppType.monoSmall(color: colors.codeWellFg)),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    children: [
+                      DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: container,
+                          shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusSm),
+                        ),
+                        child: SizedBox.square(
+                          dimension: 24,
+                          child: Icon(icon, size: 14, color: onContainer),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        item.toolName ?? 'tool',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
+                      ),
+                      if (firstLine.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            firstLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppType.monoSmall(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      ] else
+                        const Spacer(),
+                      const SizedBox(width: 8),
+                      if (item.toolOk == null)
+                        SizedBox.square(
+                          dimension: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                        )
+                      else
+                        Icon(
+                          item.toolOk! ? AppIcons.done : AppIcons.failed,
+                          size: 16,
+                          color: item.toolOk! ? colors.success : colors.danger,
+                        ),
+                      Icon(_expanded ? AppIcons.collapse : AppIcons.expand, size: 16, color: scheme.onSurfaceVariant),
+                    ],
+                  ),
                 ),
               ),
             ),
-        ],
+            if (_expanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(42, 2, 10, 10),
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: colors.codeWellBg,
+                    shape: AppShape.outlined(colors.codeWellBorder, radius: AppShape.md),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: SelectableText(
+                      detail.isEmpty ? '(no detail recorded for this step)' : detail,
+                      style: AppType.monoSmall(color: colors.codeWellFg),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Approval card (approval_card pattern): lg radius, warning shield,
-/// mono detail well, Deny / Allow equal-width keys, primary only on Allow.
 class _ApprovalCard extends StatelessWidget {
   const _ApprovalCard({required this.toolName, required this.args, required this.onAllow, required this.onDeny});
-
   final String toolName;
   final Map<String, dynamic> args;
   final VoidCallback onAllow;
@@ -678,7 +1223,7 @@ class _ApprovalCard extends StatelessWidget {
     final lines = <String>[];
     for (final entry in args.entries) {
       final value = entry.value.toString();
-      lines.add('${entry.key}: ${value.length > 200 ? '${value.substring(0, 200)}…' : value}');
+      lines.add('${entry.key}: ${value.length > 4000 ? '${value.substring(0, 4000)}…' : value}');
     }
     return lines.isEmpty ? toolName : lines.join('\n');
   }
@@ -686,6 +1231,7 @@ class _ApprovalCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
     return Center(
       child: ConstrainedBox(
@@ -708,7 +1254,10 @@ class _ApprovalCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         _title,
-                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                        ),
                       ),
                     ),
                   ],
@@ -716,7 +1265,7 @@ class _ApprovalCard extends StatelessWidget {
                 const SizedBox(height: 6),
                 Text(
                   'Ask mode is on. Nothing runs until you allow it.',
-                  style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 12),
                 DecoratedBox(
@@ -732,13 +1281,9 @@ class _ApprovalCard extends StatelessWidget {
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    Expanded(
-                      child: OutlinedButton(onPressed: onDeny, child: const Text('Deny')),
-                    ),
+                    Expanded(child: OutlinedButton(onPressed: onDeny, child: const Text('Deny'))),
                     const SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(onPressed: onAllow, child: const Text('Allow once')),
-                    ),
+                    Expanded(child: FilledButton(onPressed: onAllow, child: const Text('Allow once'))),
                   ],
                 ),
               ],

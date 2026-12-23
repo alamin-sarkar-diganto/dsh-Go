@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'agent_tools.dart';
+import 'capabilities.dart';
 import 'gemini_client.dart';
 import 'lite_settings.dart';
 import 'playground_store.dart';
@@ -20,9 +21,12 @@ class AssistantTextEvent extends AgentEvent {
 
 /// A tool call started. [argsSummary] is a short human-readable preview.
 class ToolStartedEvent extends AgentEvent {
-  const ToolStartedEvent(this.toolName, this.argsSummary);
+  const ToolStartedEvent(this.toolName, this.argsSummary, [this.detail = '']);
   final String toolName;
   final String argsSummary;
+
+  /// Full args (what is being written) for click-expand detail.
+  final String detail;
 }
 
 /// A tool call finished. [summary] is a short human-readable result line.
@@ -59,7 +63,11 @@ class AgentSession {
     required this.project,
     required this.settings,
     this.playground,
+    this.mode,
   });
+
+  /// 'project' | 'playground' — separate chats, locked workspace.
+  final String? mode;
 
   final ProjectStore store;
 
@@ -75,6 +83,9 @@ class AgentSession {
   List<Map<String, dynamic>> _contents = [];
   bool _loaded = false;
   bool _running = false;
+  bool _cancelled = false;
+
+  void cancel() => _cancelled = true;
 
   bool get isRunning => _running;
 
@@ -191,9 +202,11 @@ Code rules:
     String userMessage, {
     ApprovalCallback? approvalCallback,
     int maxIterations = 40,
+    List<Map<String, dynamic>> attachments = const [],
   }) {
     final controller = StreamController<AgentEvent>();
-    unawaited(_run(userMessage, controller, approvalCallback, maxIterations));
+    unawaited(_run(userMessage, controller, approvalCallback, maxIterations,
+        attachments));
     return controller.stream;
   }
 
@@ -201,8 +214,9 @@ Code rules:
     String userMessage,
     StreamController<AgentEvent> controller,
     ApprovalCallback? approvalCallback,
-    int maxIterations,
-  ) async {
+    int maxIterations, [
+    List<Map<String, dynamic>> attachments = const [],
+  ]) async {
     if (_running) {
       controller.add(const AgentErrorEvent(
         'The agent is already working. Wait for it to finish.',
@@ -218,6 +232,7 @@ Code rules:
       return;
     }
     _running = true;
+    _cancelled = false;
     try {
       if (!_loaded) await load();
 
@@ -231,6 +246,7 @@ Code rules:
             controller.add(AgentProgressEvent(message));
           }
         },
+        mode: mode,
       );
       final tools = AgentTools(context);
       final gemini = GeminiClient(
@@ -241,23 +257,35 @@ Code rules:
 
       await _maybeCompact(gemini, controller);
       final expandedMessage = await _expandTemplate(userMessage);
-      _contents.add({
-        'role': 'user',
-        'parts': [
-          {'text': expandedMessage},
-        ],
-      });
+      final parts = <Map<String, dynamic>>[
+        {'text': expandedMessage},
+      ];
+      for (final attachment in attachments) {
+        final path = attachment['path'] as String?;
+        final mime = attachment['mime'] as String? ?? '';
+        if (path != null && mime.startsWith('image/')) {
+          final part = await imagePartForFile(path, mime);
+          if (part != null) parts.add(part);
+        }
+      }
+      _contents.add({'role': 'user', 'parts': parts});
 
       final finalText = await gemini.runToolLoop(
         systemInstruction: await _fullSystemPrompt(),
         contents: _contents,
         tools: AgentTools.declarations(),
-        executeTool: tools.execute,
+        executeTool: (call) async {
+          if (_cancelled) {
+            return {'ok': false, 'error': 'Stopped by the user.'};
+          }
+          return tools.execute(call);
+        },
         maxIterations: maxIterations,
         onAssistantText: (text) =>
             controller.add(AssistantTextEvent(text)),
         onToolCall: (call) => controller.add(
-          ToolStartedEvent(call.name, _argsSummary(call)),
+          ToolStartedEvent(call.name, _argsSummary(call),
+              const JsonEncoder.withIndent('  ').convert(call.args)),
         ),
         onToolResult: (call, result) => controller.add(
           ToolFinishedEvent(
@@ -390,6 +418,42 @@ Code rules:
   /// so edits to those files take effect immediately.
   Future<String> _fullSystemPrompt() async {
     final buffer = StringBuffer(systemPrompt);
+    if (mode != null) {
+      buffer.write('\nChat mode: $mode. This chat is fully separate from '
+          'the other workspace; never mix Playground and Project work.\n');
+    }
+    buffer.write('\nCapabilities: web_search + fetch_website (internet '
+        'from the app), plugin_list/plugin_install, phone_control '
+        '(Shizuku shell primary, Accessibility fallback; sensitive '
+        'actions ask first; never bypass lock/secure/banking), '
+        'zip_export, undo_last_change. Attached images are visible to '
+        'you; when the user gives a reference image, match it.\n');
+    final custom = settings.stringExtra('systemPrompt').trim();
+    if (custom.isNotEmpty) buffer.write('\nUser system prompt:\n$custom\n');
+    for (final (label, key, file) in [
+      ('SOUL.md', 'soulMd', 'SOUL.md'),
+      ('MEMORY.md', 'memoryMd', 'MEMORY.md'),
+    ]) {
+      var text = settings.stringExtra(key).trim();
+      if (text.isEmpty) {
+        text = (await _tryReadProject(file) ??
+                await _tryReadPlayground(file) ??
+                '')
+            .trim();
+      }
+      if (text.isNotEmpty) {
+        buffer.write('\n$label:\n${text.length > 8000 ? text.substring(0, 8000) : text}\n');
+      }
+    }
+    if (settings.boolExtra('capPlugins', fallback: true)) {
+      try {
+        final plugins = await PluginStore().list();
+        for (final plugin in plugins.where((p) => p.enabled && p.compatible)) {
+          buffer.write('\nPlugin "${plugin.name}":\n'
+              '${plugin.prompt.length > 6000 ? plugin.prompt.substring(0, 6000) : plugin.prompt}\n');
+        }
+      } catch (_) {}
+    }
 
     final agentsMd = await _tryReadProject('AGENTS.md');
     if (agentsMd != null && agentsMd.trim().isNotEmpty) {
@@ -608,6 +672,14 @@ Code rules:
         return args['query'] as String? ?? '';
       case 'github_push':
         return args['message'] as String? ?? '';
+      case 'web_search':
+        return args['query'] as String? ?? '';
+      case 'fetch_website':
+        return args['url'] as String? ?? '';
+      case 'phone_control':
+        return args['action'] as String? ?? '';
+      case 'plugin_install':
+        return args['source'] as String? ?? '';
       default:
         return '';
     }

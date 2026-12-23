@@ -1,10 +1,13 @@
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'lite/capabilities.dart';
 import 'lite/ui/appearance.dart';
 import 'lite/ui/shell.dart';
 import 'ui/theme/theme.dart';
@@ -19,6 +22,23 @@ void main() {
     dshSystemOverlay(PlatformDispatcher.instance.platformBrightness),
   );
   runApp(const ProviderScope(child: LiteAgentApp()));
+  _applyRefreshRate();
+}
+
+/// Best effort: re-apply the saved refresh-rate choice on start.
+/// Chat size is per-chat UI state, not a global text scale.
+Future<void> _applyRefreshRate() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('lite.extras_v12');
+    if (raw == null || raw.isEmpty) return;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return;
+    final hz = double.tryParse('${decoded['refreshRate'] ?? ''}');
+    if (hz != null && hz > 0) await NativeLite.setRefreshRate(hz);
+  } catch (_) {
+    // Display may not support it; Settings shows the honest result.
+  }
 }
 
 class LiteAgentApp extends ConsumerWidget {

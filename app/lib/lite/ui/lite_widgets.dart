@@ -14,8 +14,11 @@ import '../../ui/theme/theme.dart';
 /// source measurements: 52/64 rows, 32 icon disc, 16 inset, lg-radius group
 /// card with 2dp row gaps, status pill 24 high.
 
-TextStyle? liteRowTitleStyle(BuildContext context) =>
-    Theme.of(context).textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.4);
+TextStyle? liteRowTitleStyle(BuildContext context) => Theme.of(context).textTheme.bodyLarge?.copyWith(
+      fontSize: 15,
+      height: 1.4,
+      color: Theme.of(context).colorScheme.onSurface,
+    );
 
 /// Round tinted icon for a settings row (SettingsIcon pattern): one of the
 /// 8 identity container pairs from [DshColors].
@@ -68,7 +71,7 @@ class LiteSettingsSection extends StatelessWidget {
                 header: true,
                 child: Text(
                   title,
-                  style: theme.textTheme.labelLarge?.copyWith(color: DshColors.of(context).textTertiary),
+                  style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w600),
                 ),
               ),
             ),
@@ -94,7 +97,7 @@ class LiteSettingsSection extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
               child: DefaultTextStyle.merge(
-                style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary, height: 1.55),
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.55),
                 child: footer,
               ),
             ),
@@ -173,7 +176,7 @@ class LiteSettingsTile extends StatelessWidget {
                     ),
                     if (subtitle case final sub?) ...[
                       const SizedBox(height: 1),
-                      Text(sub, style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary)),
+                      Text(sub, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.4)),
                     ],
                   ],
                 ),
@@ -194,7 +197,7 @@ class LiteSettingsTile extends StatelessWidget {
               ],
               if (showChevron) ...[
                 const SizedBox(width: 4),
-                Icon(AppIcons.disclosure, size: 16, color: colors.textTertiary),
+                Icon(AppIcons.disclosure, size: 16, color: scheme.onSurfaceVariant),
               ],
             ],
           ),
@@ -357,7 +360,7 @@ class LiteListRow extends StatelessWidget {
                         subtitle!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                        style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.4),
                       ),
                     ],
                   ],
@@ -367,13 +370,13 @@ class LiteListRow extends StatelessWidget {
                 const SizedBox(width: 12),
                 Text(
                   meta,
-                  style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary)),
+                  style: AppType.tabular(theme.textTheme.bodySmall!.copyWith(color: scheme.onSurfaceVariant)),
                 ),
               ],
               if (trailing case final trailing?) ...[const SizedBox(width: 12), trailing],
               if (showChevron) ...[
                 const SizedBox(width: 4),
-                Icon(AppIcons.disclosure, size: 16, color: colors.textTertiary),
+                Icon(AppIcons.disclosure, size: 16, color: scheme.onSurfaceVariant),
               ],
             ],
           ),
@@ -639,7 +642,7 @@ class LiteCodeBlock extends StatelessWidget {
           if (header case final header?)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Text(header, style: AppType.monoLabel(color: DshColors.of(context).textTertiary)),
+              child: Text(header, style: AppType.monoLabel(color: Theme.of(context).colorScheme.onSurfaceVariant)),
             ),
           body,
         ],

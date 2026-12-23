@@ -3,13 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../ui/theme/theme.dart';
+import '../capabilities.dart';
 import 'agent_bridge.dart';
 import 'appearance.dart';
 import 'lite_widgets.dart';
 import 'model_picker.dart';
 
-/// Settings: Gemini key, GitHub token, model, owner, approval mode,
-/// appearance, about — SettingsSection/Tile pattern throughout.
+/// Settings v1.2: Capability, AI, Agent, Permission, Personalization,
+/// Appearance, Performance, Interface effects, General, Notification,
+/// Help & About. Secrets stay in secure storage; feature toggles live in
+/// the extras map. No key/token is hardcoded or logged.
 class LiteSettingsPage extends ConsumerStatefulWidget {
   const LiteSettingsPage({super.key, required this.bridge});
 
@@ -24,6 +27,12 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   final _githubToken = TextEditingController();
   final _modelId = TextEditingController();
   final _githubOwner = TextEditingController();
+  final _pluginSource = TextEditingController();
+  final _systemPrompt = TextEditingController();
+  final _soulMd = TextEditingController();
+  final _memoryMd = TextEditingController();
+  final _userName = TextEditingController();
+  final _callStyle = TextEditingController();
   bool _seeded = false;
   bool _showGeminiKey = false;
   bool _showGithubToken = false;
@@ -34,12 +43,40 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   String? _fetchModelsResult;
   bool _fetchModelsOk = false;
 
+  final _pluginStore = PluginStore();
+  List<LitePlugin> _plugins = [];
+  bool _pluginBusy = false;
+  String? _pluginMessage;
+
+  Map<String, dynamic> _phoneStatus = {};
+  bool _phoneBusy = false;
+  List<double> _refreshRates = [];
+  double? _chatSizeDraft;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPlugins();
+    _loadPhoneStatus();
+    _loadRefreshRates();
+  }
+
   @override
   void dispose() {
-    _geminiKey.dispose();
-    _githubToken.dispose();
-    _modelId.dispose();
-    _githubOwner.dispose();
+    for (final c in [
+      _geminiKey,
+      _githubToken,
+      _modelId,
+      _githubOwner,
+      _pluginSource,
+      _systemPrompt,
+      _soulMd,
+      _memoryMd,
+      _userName,
+      _callStyle,
+    ]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -50,11 +87,151 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     _githubToken.text = settings.githubToken;
     _modelId.text = settings.modelId;
     _githubOwner.text = settings.githubOwner;
+    _systemPrompt.text = settings.stringExtra('systemPrompt');
+    _soulMd.text = settings.stringExtra('soulMd');
+    _memoryMd.text = settings.stringExtra('memoryMd');
+    _userName.text = settings.stringExtra('userName');
+    _callStyle.text = settings.stringExtra('callStyle');
   }
 
   void _saved(String what) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what saved')));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$what saved')));
   }
+
+  void _snack(String message) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // ------------------------------------------------------------- plugins
+
+  Future<void> _loadPlugins() async {
+    try {
+      final plugins = await _pluginStore.list();
+      if (mounted) setState(() => _plugins = plugins);
+    } catch (_) {}
+  }
+
+  Future<void> _installPlugin() async {
+    final source = _pluginSource.text.trim();
+    if (source.isEmpty || _pluginBusy) return;
+    setState(() {
+      _pluginBusy = true;
+      _pluginMessage = null;
+    });
+    try {
+      final plugin = await _pluginStore.install(source);
+      _pluginSource.clear();
+      await _loadPlugins();
+      if (mounted) {
+        setState(() {
+          _pluginMessage = plugin.compatible
+              ? 'Installed "${plugin.name}".'
+              : 'Installed "${plugin.name}" as reference only: ${plugin.note}';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _pluginMessage = 'Install failed: ${liteReadableError(e)}');
+    } finally {
+      if (mounted) setState(() => _pluginBusy = false);
+    }
+  }
+
+  Future<void> _showMarket() async {
+    setState(() => _pluginBusy = true);
+    try {
+      final market = await _pluginStore.marketList();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('DSH Go plugin market'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: market.isEmpty
+                ? const Text('Market list khali ashlo. GitHub theke prompt/skill plugin install koro.')
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      const Text(
+                        'Market plugin gula DSH runtime host e chole, Lite e runtime nai — '
+                        'tai egula ekhane cholbe na. Prompt/skill plugin GitHub theke install koro.',
+                      ),
+                      const SizedBox(height: 12),
+                      for (final plugin in market)
+                        ListTile(
+                          dense: true,
+                          leading: const Icon(AppIcons.plugin, size: 18),
+                          title: Text(plugin.name),
+                          subtitle: Text(plugin.note),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
+          ],
+        ),
+      );
+    } catch (e) {
+      _snack('Market load failed: ${liteReadableError(e)}');
+    } finally {
+      if (mounted) setState(() => _pluginBusy = false);
+    }
+  }
+
+  // --------------------------------------------------------------- phone
+
+  Future<void> _loadPhoneStatus() async {
+    try {
+      final status = await NativeLite.phoneStatus();
+      if (mounted) setState(() => _phoneStatus = status);
+    } catch (_) {
+      if (mounted) setState(() => _phoneStatus = {});
+    }
+  }
+
+  Future<void> _openNativeSettings(String which, String label) async {
+    try {
+      final ok = await NativeLite.openSettings(which);
+      if (!ok) _snack('$label khula gelo na. Android Settings theke manually kholo.');
+    } catch (e) {
+      _snack('$label khula gelo na: $e');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await _loadPhoneStatus();
+  }
+
+  Future<void> _requestShizuku() async {
+    setState(() => _phoneBusy = true);
+    try {
+      final ok = await NativeLite.requestShizukuPermission();
+      _snack(ok ? 'Shizuku permission granted.' : 'Shizuku permission paoa jay nai. Shizuku app chalu ache kina dekho.');
+    } catch (e) {
+      _snack('Shizuku permission failed: $e');
+    } finally {
+      if (mounted) setState(() => _phoneBusy = false);
+      await _loadPhoneStatus();
+    }
+  }
+
+  Future<void> _setBackgroundRunning(bool on) async {
+    await ref.read(liteSettingsProvider.notifier).setBoolExtra('backgroundRunning', on);
+    try {
+      final ok = await NativeLite.setBackgroundRunning(on);
+      if (!ok && on) _snack('Background running start hoilo na. Battery restriction check koro.');
+    } catch (e) {
+      _snack('Background running failed: $e');
+    }
+  }
+
+  Future<void> _loadRefreshRates() async {
+    try {
+      final rates = await NativeLite.refreshRates();
+      if (mounted) setState(() => _refreshRates = rates);
+    } catch (_) {}
+  }
+
+  // ----------------------------------------------------------------- AI
 
   Future<void> _testToken() async {
     final token = _githubToken.text.trim();
@@ -70,7 +247,6 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
       _tokenTestResult = null;
     });
     try {
-      // Save first so the tested token is the stored token.
       final controller = ref.read(liteSettingsProvider.notifier);
       await controller.setGithubToken(token);
       final login = await widget.bridge.testGithubToken(token);
@@ -95,7 +271,6 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   Future<void> _openModelPicker() async {
     await showLiteModelPicker(context, bridge: widget.bridge, apiKey: _geminiKey.text);
     if (!mounted) return;
-    // Keep the advanced manual field in sync with the picked model.
     setState(() => _modelId.text = ref.read(liteSettingsProvider).modelId);
   }
 
@@ -112,8 +287,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               child: Row(
                 children: [
                   Expanded(child: Text(_thinkingLabel(level))),
-                  if (level == current)
-                    Icon(AppIcons.done, size: 18, color: DshColors.of(context).success),
+                  if (level == current) Icon(AppIcons.done, size: 18, color: DshColors.of(context).success),
                 ],
               ),
             ),
@@ -149,7 +323,6 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
       _fetchModelsResult = null;
     });
     try {
-      // Save first so the fetched list matches the stored key.
       final controller = ref.read(liteSettingsProvider.notifier);
       await controller.setGeminiApiKey(key);
       final models = await widget.bridge.fetchGeminiModels(key);
@@ -170,6 +343,8 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     }
   }
 
+  // --------------------------------------------------------------- build
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(liteSettingsProvider);
@@ -177,14 +352,125 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     _seed(settings);
     final controller = ref.read(liteSettingsProvider.notifier);
     final colors = DshColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+
+    Widget boolTile(
+      IconData icon,
+      int tint,
+      String title,
+      String subtitle,
+      String key, {
+      bool fallback = false,
+    }) {
+      return LiteSettingsSwitchTile(
+        icon: icon,
+        tint: tint,
+        title: title,
+        subtitle: subtitle,
+        value: settings.boolExtra(key, fallback: fallback),
+        onChanged: (v) => controller.setBoolExtra(key, v),
+      );
+    }
+
+    final phoneMode = settings.stringExtra('phoneMode', fallback: 'adb');
+    final shizukuRunning = _phoneStatus['shizukuRunning'] == true;
+    final shizukuPermission = _phoneStatus['shizukuPermission'] == true;
+    final accessibilityOn = _phoneStatus['accessibilityEnabled'] == true;
+    final chatSize = _chatSizeDraft ?? settings.doubleExtra('chatSize', fallback: 16);
+    final selectedRate = settings.doubleExtra('refreshRate');
 
     return LitePage(
       title: 'Settings',
       child: ListView(
         padding: const EdgeInsets.only(top: 4, bottom: 24),
         children: [
+          // -------------------------------------------------- Capability
           LiteSettingsSection(
-            title: 'Gemini',
+            title: 'Capability',
+            footer: const Text(
+              'Web Search / Website app thekei internet use kore, agent sandbox e internet na thakleo. '
+              'Plugin = prompt/skill pack; runtime code plugin Lite e cholbe na.',
+            ),
+            children: [
+              boolTile(AppIcons.webSearch, 0, 'Web Search', 'Agent internet search korte parbe', 'capWebSearch', fallback: true),
+              boolTile(AppIcons.web, 1, 'Website', 'Agent website fetch kore porte parbe', 'capWebsite', fallback: true),
+              boolTile(AppIcons.plugin, 2, 'Plugins', 'Installed plugin gula agent use korbe', 'capPlugins', fallback: true),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Install plugin (GitHub repo / URL)', style: liteRowTitleStyle(context)),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _pluginSource,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            style: AppType.monoSmall(color: scheme.onSurface),
+                            decoration: const InputDecoration(
+                              hintText: 'owner/repo or https://…/SKILL.md',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        FilledButton(
+                          onPressed: _pluginBusy ? null : _installPlugin,
+                          child: Text(_pluginBusy ? 'Working…' : 'Install'),
+                        ),
+                      ],
+                    ),
+                    if (_pluginMessage case final message?) ...[
+                      const SizedBox(height: 8),
+                      Text(message, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.45)),
+                    ],
+                  ],
+                ),
+              ),
+              for (final plugin in _plugins)
+                LiteSettingsSwitchTile(
+                  icon: AppIcons.plugin,
+                  tint: 3,
+                  title: plugin.name,
+                  subtitle: plugin.compatible
+                      ? (plugin.description.isEmpty ? plugin.source : plugin.description)
+                      : 'Reference only — ${plugin.note}',
+                  value: plugin.enabled && plugin.compatible,
+                  onChanged: plugin.compatible
+                      ? (v) async {
+                          await _pluginStore.setEnabled(plugin.name, v);
+                          await _loadPlugins();
+                        }
+                      : null,
+                ),
+              for (final plugin in _plugins)
+                LiteSettingsTile(
+                  icon: AppIcons.delete,
+                  tint: 4,
+                  danger: true,
+                  title: 'Remove ${plugin.name}',
+                  chevron: false,
+                  onTap: () async {
+                    await _pluginStore.remove(plugin.name);
+                    await _loadPlugins();
+                  },
+                ),
+              LiteSettingsTile(
+                icon: AppIcons.pluginInventory,
+                tint: 5,
+                title: 'Plugin market',
+                subtitle: 'DSH Go market list + Lite compatibility note',
+                onTap: _pluginBusy ? null : _showMarket,
+              ),
+            ],
+          ),
+
+          // ---------------------------------------------------------- AI
+          LiteSettingsSection(
+            title: 'AI',
             footer: const Text(
               'Your own Google AI Studio key. Stored in Android secure storage on this phone only.',
             ),
@@ -211,7 +497,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.tip,
                 tint: 4,
-                title: 'Thinking',
+                title: 'Thinking level',
                 subtitle: _thinkingLabel(settings.thinkingLevel),
                 onTap: _openThinkingPicker,
               ),
@@ -234,7 +520,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                             : AppIcons.error,
                         size: 18,
                         color: _fetchModelsResult == null
-                            ? colors.textTertiary
+                            ? scheme.onSurfaceVariant
                             : _fetchModelsOk
                             ? colors.success
                             : colors.danger,
@@ -253,13 +539,24 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               ),
             ],
           ),
+
+          // ------------------------------------------------------- Agent
           LiteSettingsSection(
-            title: 'GitHub',
-            footer: const Text(
-              'Classic personal access token with repo + workflow scopes. '
-              'Projects are pushed to your account and built with GitHub Actions.',
+            title: 'Agent',
+            footer: Text(
+              settings.fullAuto
+                  ? 'Full auto: the agent pushes and builds without asking.'
+                  : 'Ask mode: the agent asks in chat before pushing to GitHub or starting a build.',
             ),
             children: [
+              LiteSettingsSwitchTile(
+                icon: AppIcons.autoApprove,
+                tint: 3,
+                title: 'Full auto',
+                subtitle: settings.fullAuto ? 'Push and build without asking' : 'Ask before push / build',
+                value: settings.fullAuto,
+                onChanged: (value) => controller.setFullAuto(value),
+              ),
               _SecretField(
                 label: 'GitHub token',
                 controller: _githubToken,
@@ -296,7 +593,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                             : AppIcons.error,
                         size: 18,
                         color: _tokenTestResult == null
-                            ? colors.textTertiary
+                            ? scheme.onSurfaceVariant
                             : _tokenTestOk
                             ? colors.success
                             : colors.danger,
@@ -304,26 +601,172 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 chevron: false,
                 onTap: _testingToken ? null : _testToken,
               ),
-            ],
-          ),
-          LiteSettingsSection(
-            title: 'Approval',
-            footer: Text(
-              settings.fullAuto
-                  ? 'Full auto: the agent pushes and builds without asking.'
-                  : 'Ask mode: the agent asks in chat before pushing to GitHub or starting a build.',
-            ),
-            children: [
-              LiteSettingsSwitchTile(
-                icon: AppIcons.autoApprove,
-                tint: 3,
-                title: 'Full auto',
-                subtitle: settings.fullAuto ? 'Push and build without asking' : 'Ask before push / build',
-                value: settings.fullAuto,
-                onChanged: (value) => controller.setFullAuto(value),
+              _EditorRow(
+                label: 'System prompt',
+                controller: _systemPrompt,
+                hint: 'Extra instruction agent er jonno…',
+                onSave: () async {
+                  await controller.setExtra('systemPrompt', _systemPrompt.text);
+                  if (mounted) _saved('System prompt');
+                },
+              ),
+              _EditorRow(
+                label: 'SOUL.md',
+                controller: _soulMd,
+                hint: 'Agent er personality / soul…',
+                onSave: () async {
+                  await controller.setExtra('soulMd', _soulMd.text);
+                  if (mounted) _saved('SOUL.md');
+                },
+              ),
+              _EditorRow(
+                label: 'MEMORY.md',
+                controller: _memoryMd,
+                hint: 'Agent ja mone rakhbe…',
+                onSave: () async {
+                  await controller.setExtra('memoryMd', _memoryMd.text);
+                  if (mounted) _saved('MEMORY.md');
+                },
               ),
             ],
           ),
+
+          // -------------------------------------------------- Permission
+          LiteSettingsSection(
+            title: 'Permission',
+            footer: const Text(
+              'Sensitive action (payment, delete, send, password…) e agent age approval chaibe. '
+              'Lock screen / secure / banking screen control kora jabe na. Root nai.',
+            ),
+            children: [
+              boolTile(
+                AppIcons.phoneControl,
+                0,
+                'Phone control',
+                'Agent phone tap/swipe/type/open app korte parbe',
+                'phoneControl',
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Phone control mode', style: liteRowTitleStyle(context)),
+                    const SizedBox(height: 10),
+                    LiteSegmentedPill<String>(
+                      segments: const [
+                        LitePillSegment('basic', 'Basic (Accessibility)'),
+                        LitePillSegment('adb', 'ADB / Shizuku'),
+                      ],
+                      selected: phoneMode == 'basic' ? 'basic' : 'adb',
+                      onChanged: (mode) => controller.setExtra('phoneMode', mode),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      phoneMode == 'basic'
+                          ? 'Basic: sudhu Accessibility Service diye tap/swipe/type/back/home/scroll/read screen. '
+                                'Setup shohoj, kintu kichu app e limited.'
+                          : 'ADB / Shizuku: Shizuku shell primary (tap/swipe/text/keyevent/app open/screenshot), '
+                                'Accessibility fallback. Beshi powerful, setup ektu beshi.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.5),
+                    ),
+                  ],
+                ),
+              ),
+              LiteInfoRow(
+                label: 'Basic (Accessibility)',
+                value: accessibilityOn ? 'Enabled' : 'Not enabled',
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.accessibility,
+                tint: 1,
+                title: 'Setup Basic (Accessibility)',
+                subtitle: 'Android Accessibility settings e Lite Agent on koro',
+                onTap: () => _openNativeSettings('accessibility', 'Accessibility settings'),
+              ),
+              LiteInfoRow(
+                label: 'ADB / Shizuku',
+                value: shizukuRunning
+                    ? (shizukuPermission ? 'Running, permission granted' : 'Running, permission nai')
+                    : 'Not running',
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.phoneControl,
+                tint: 2,
+                title: 'Request Shizuku permission',
+                subtitle: 'Shizuku app chalu thakte hobe',
+                trailing: _phoneBusy
+                    ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : null,
+                chevron: false,
+                onTap: _phoneBusy ? null : _requestShizuku,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.openExternal,
+                tint: 3,
+                title: 'Open Shizuku',
+                subtitle: 'Reboot er por Shizuku abar start korte hoy (root chara)',
+                onTap: () => _openNativeSettings('shizuku', 'Shizuku'),
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.settings,
+                tint: 4,
+                title: 'Wireless debugging guidance',
+                subtitle:
+                    'Developer options > Wireless debugging on > Shizuku te "Start via Wireless debugging" > pair code dao',
+                onTap: () => _openNativeSettings('wirelessDebugging', 'Wireless debugging'),
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.refresh,
+                tint: 5,
+                title: 'Refresh permission status',
+                chevron: false,
+                onTap: _loadPhoneStatus,
+              ),
+              LiteSettingsSwitchTile(
+                icon: AppIcons.keepAlive,
+                tint: 6,
+                title: 'Background running',
+                subtitle: 'App background e agent kaj chaliye jabe',
+                value: settings.boolExtra('backgroundRunning'),
+                onChanged: _setBackgroundRunning,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.permissions,
+                tint: 7,
+                title: 'System permission',
+                subtitle: 'App info / Android permission settings',
+                onTap: () => _openNativeSettings('app', 'App settings'),
+              ),
+            ],
+          ),
+
+          // --------------------------------------------- Personalization
+          LiteSettingsSection(
+            title: 'Personalization',
+            children: [
+              _TextFieldRow(
+                label: 'Your name',
+                controller: _userName,
+                hint: 'Agent tomake ki name chinbe',
+                onSave: () async {
+                  await controller.setExtra('userName', _userName.text.trim());
+                  if (mounted) _saved('Name');
+                },
+              ),
+              _TextFieldRow(
+                label: 'Call style',
+                controller: _callStyle,
+                hint: 'Agent tomake kivabe dakbe, e.g. beb',
+                onSave: () async {
+                  await controller.setExtra('callStyle', _callStyle.text.trim());
+                  if (mounted) _saved('Call style');
+                },
+              ),
+            ],
+          ),
+
+          // -------------------------------------------------- Appearance
           LiteSettingsSection(
             title: 'Appearance',
             children: [
@@ -356,9 +799,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                         Expanded(child: Text('Accent', style: liteRowTitleStyle(context))),
                         Text(
                           appearance.accent.label,
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ],
                     ),
@@ -377,14 +818,188 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   ],
                 ),
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: Text('Chat size', style: liteRowTitleStyle(context))),
+                        Text(
+                          chatSize.toStringAsFixed(0),
+                          style: AppType.monoLabel(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: chatSize.clamp(12, 22).toDouble(),
+                      min: 12,
+                      max: 22,
+                      divisions: 10,
+                      label: chatSize.toStringAsFixed(0),
+                      onChanged: (v) => setState(() => _chatSizeDraft = v),
+                      onChangeEnd: (v) async {
+                        await controller.setExtra('chatSize', v.toStringAsFixed(0));
+                        if (mounted) setState(() => _chatSizeDraft = null);
+                      },
+                    ),
+                    Text(
+                      'Preview: agent er lekha emon size e dekhabe.',
+                      style: TextStyle(fontSize: chatSize, color: scheme.onSurface, height: 1.4),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                ),
+              ),
+              boolTile(
+                AppIcons.compact,
+                0,
+                'Collapse steps when done',
+                'Ses hoya tool step gula guchiye rakhbe, click e khulbe',
+                'collapseSteps',
+                fallback: true,
+              ),
+              boolTile(AppIcons.pet, 1, 'Pets', 'Composer er upore pet dekhabe', 'pets', fallback: true),
             ],
           ),
+
+          // ------------------------------------------------- Performance
           LiteSettingsSection(
-            title: 'About',
+            title: 'Performance',
+            footer: const Text('Refresh rate display jeta support kore setai dekhabe. Beshi Hz = smooth, battery beshi khabe.'),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Refresh rate', style: liteRowTitleStyle(context)),
+                    const SizedBox(height: 10),
+                    if (_refreshRates.isEmpty)
+                      Text(
+                        'Display refresh rate list paoa jay nai ekhono.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                      )
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final hz in _refreshRates)
+                            ChoiceChip(
+                              label: Text('${hz.toStringAsFixed(hz == hz.roundToDouble() ? 0 : 1)} Hz'),
+                              selected: (selectedRate - hz).abs() < 0.5,
+                              onSelected: (_) async {
+                                await controller.setExtra('refreshRate', hz.toString());
+                                try {
+                                  final ok = await NativeLite.setRefreshRate(hz);
+                                  if (!ok) _snack('Refresh rate set hoilo na. Display support nao korte pare.');
+                                } catch (e) {
+                                  _snack('Refresh rate failed: $e');
+                                }
+                              },
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          // ------------------------------------------- Interface effects
+          LiteSettingsSection(
+            title: 'Interface effects',
+            children: [
+              boolTile(AppIcons.theme, 0, 'Glass bar', 'Composer / toolbar glass style', 'glassBar', fallback: true),
+              boolTile(AppIcons.modes, 1, 'Interface animation', 'UI movement animation', 'interfaceAnimation', fallback: true),
+              boolTile(AppIcons.modes, 2, 'Liquid motion', 'Pet / send button e liquid spring motion', 'liquidMotion'),
+              boolTile(AppIcons.edgeGlow, 3, 'Progressive edge blur', 'Chat er upore/niche soft edge veil', 'edgeBlur'),
+              boolTile(AppIcons.textSpeed, 4, 'Blinking text', 'Working lekha blink korbe', 'blinkingText'),
+              boolTile(AppIcons.generating, 5, 'Shimmer', 'Working lekha shimmer korbe', 'shimmer', fallback: true),
+              boolTile(AppIcons.plainText, 6, 'Text scramble', 'Working lekha scramble effect', 'textScramble'),
+              boolTile(AppIcons.configure, 7, 'Dynamic toolbar motion', 'Quick action toolbar animate hoye lukabe/dekhabe', 'dynamicToolbar', fallback: true),
+            ],
+          ),
+
+          // ----------------------------------------------------- General
+          LiteSettingsSection(
+            title: 'General',
+            footer: const Text(
+              'Performance note: boro project / lomba chat e token beshi lagbe. '
+              'Background running on thakle battery beshi khabe.',
+            ),
+            children: [
+              LiteSettingsSwitchTile(
+                icon: AppIcons.keepAlive,
+                tint: 0,
+                title: 'Background running',
+                subtitle: 'Screen off / app background eo kaj cholbe',
+                value: settings.boolExtra('backgroundRunning'),
+                onChanged: _setBackgroundRunning,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.permissions,
+                tint: 1,
+                title: 'System permission',
+                subtitle: 'Android app permission settings',
+                onTap: () => _openNativeSettings('app', 'App settings'),
+              ),
+            ],
+          ),
+
+          // ------------------------------------------------ Notification
+          LiteSettingsSection(
+            title: 'Notification',
+            children: [
+              boolTile(
+                AppIcons.notifications,
+                0,
+                'Notifications',
+                'Build / agent ses hole janabe',
+                'notifications',
+                fallback: true,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.notificationsOn,
+                tint: 1,
+                title: 'Test notification',
+                chevron: false,
+                onTap: () async {
+                  try {
+                    final ok = await NativeLite.notify('Lite Agent', 'Test notification — kaj kortese.');
+                    if (!ok) _snack('Notification pathano gelo na. Permission check koro.');
+                  } catch (e) {
+                    _snack('Notification failed: $e');
+                  }
+                },
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.settings,
+                tint: 2,
+                title: 'Notification settings',
+                subtitle: 'Android notification permission',
+                onTap: () => _openNativeSettings('notifications', 'Notification settings'),
+              ),
+            ],
+          ),
+
+          // ----------------------------------------------- Help & About
+          LiteSettingsSection(
+            title: 'Help & About',
+            footer: const Text(
+              'Limit gula honest vabe: Lite e Linux/runtime nai, tai runtime plugin cholbe na. '
+              'Shizuku reboot er por abar start korte hoy. File attach/share 5 GB porjonto, '
+              'kintu Gemini te chobi pathanor cap alada (boro chobi inline jabe na). '
+              'Plugin market er plugin runtime-based, Lite e reference hisebe thakbe.',
+            ),
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.1.0'),
+              const LiteInfoRow(label: 'Version', value: '1.2.0'),
               const LiteInfoRow(label: 'License', value: 'AGPL-3.0'),
+              const LiteInfoRow(label: 'Runtime', value: 'None (Gemini direct API)'),
+              const LiteInfoRow(label: 'Max file', value: '5 GB attach / share'),
               LiteSettingsTile(
                 icon: AppIcons.openExternal,
                 tint: 5,
@@ -441,8 +1056,6 @@ class _AccentSwatch extends StatelessWidget {
   }
 }
 
-/// Obscured secret field with show/hide eye and an explicit Save key.
-/// Nothing is stored until Save (or Test token) is tapped.
 class _SecretField extends StatelessWidget {
   const _SecretField({
     required this.label,
@@ -533,15 +1146,53 @@ class _TextFieldRow extends StatelessWidget {
               Expanded(
                 child: TextField(
                   controller: controller,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  style: AppType.monoSmall(color: Theme.of(context).colorScheme.onSurface),
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurface,
+                  ),
                   decoration: InputDecoration(hintText: hint, isDense: true),
                 ),
               ),
               const SizedBox(width: 10),
               FilledButton(onPressed: onSave, child: const Text('Save')),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Multiline editor (system prompt / SOUL.md / MEMORY.md) with Save.
+class _EditorRow extends StatelessWidget {
+  const _EditorRow({required this.label, required this.controller, required this.hint, required this.onSave});
+
+  final String label;
+  final TextEditingController controller;
+  final String hint;
+  final VoidCallback onSave;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: liteRowTitleStyle(context))),
+              FilledButton(onPressed: onSave, child: const Text('Save')),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: controller,
+            minLines: 3,
+            maxLines: 8,
+            keyboardType: TextInputType.multiline,
+            style: AppType.monoSmall(color: scheme.onSurface),
+            decoration: InputDecoration(hintText: hint, isDense: true),
           ),
         ],
       ),

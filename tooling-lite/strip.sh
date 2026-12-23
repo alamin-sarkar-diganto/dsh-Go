@@ -76,7 +76,8 @@ find app/android/app/src/main/res/drawable app/android/app/src/main/res/drawable
      app/android/app/src/main/res/drawable-v21 -type f \
      ! -name 'ic_launcher_background.xml' ! -name 'ic_launcher_foreground.xml' \
      ! -name 'launch_background.xml' -delete 2>/dev/null || true
-find app/android/app/src/main/res/xml -type f ! -name 'file_paths.xml' -delete 2>/dev/null || true
+find app/android/app/src/main/res/xml -type f ! -name 'file_paths.xml' \
+  ! -name 'lite_accessibility_config.xml' -delete 2>/dev/null || true
 
 # Other CI workflows target the full app; Lite branch keeps only its own.
 find .github/workflows -type f ! -name 'lite-agent-build.yml' -delete

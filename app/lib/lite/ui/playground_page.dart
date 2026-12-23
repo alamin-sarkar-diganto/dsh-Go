@@ -1,15 +1,21 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/common/empty_view.dart';
 import '../../ui/theme/theme.dart';
 import 'agent_bridge.dart';
+import '../capabilities.dart';
 import 'lite_widgets.dart';
 import 'model_picker.dart' show liteReadableError;
 
 const _playgroundNote =
-    'Agent chat theke ei folder er file niye kaj korte parbe (playground tools). '
-    'Sudhu picked folder access, full storage na.';
+    'Playground chat theke agent ei folder ei kaj korbe, project chat alada. '
+    'Sudhu picked folder access, full storage na. File list live auto-refresh hoy, '
+    'tai agent kaj korle change ekhane dekhabe.';
 
 /// Files larger than this are not opened in the editor.
 const _maxEditBytes = 512 * 1024;
@@ -39,7 +45,10 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
   String _query = '';
   List<PlaygroundEntry>? _entries;
   bool _loading = false;
+  bool _exporting = false;
   String? _error;
+  Timer? _liveTimer;
+  DateTime? _lastRefresh;
 
   /// Guards against a slower earlier list load overwriting a newer one.
   int _loadGen = 0;
@@ -48,10 +57,15 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+    // Live activity: agent file change gula nije nije dekhabe.
+    _liveTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (mounted && !_loading) _refresh();
+    });
   }
 
   @override
   void dispose() {
+    _liveTimer?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -87,6 +101,7 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
       setState(() {
         _entries = entries;
         _loading = false;
+        _lastRefresh = DateTime.now();
       });
     } catch (e) {
       if (!mounted || gen != _loadGen) return;
@@ -189,6 +204,73 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
     await _openEditor(path, initialContent: '');
   }
 
+  Future<void> _exportZip() async {
+    final entries = _entries;
+    if (entries == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final settings = ref.read(liteSettingsProvider);
+      final archive = Archive();
+      var count = 0;
+      var skipped = 0;
+      for (final entry in entries) {
+        if (entry.isDirectory) continue;
+        if (entry.sizeBytes > 2 * 1024 * 1024) {
+          skipped++;
+          continue;
+        }
+        try {
+          final text = await widget.bridge.readPlaygroundFile(settings, entry.path);
+          archive.add(ArchiveFile.bytes(entry.path, utf8.encode(text)));
+          count++;
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (count == 0) {
+        _snack('Zip korar moto text file nai ekhane.');
+        return;
+      }
+      final bytes = ZipEncoder().encode(archive);
+      final saved = await NativeLite.saveToDownloads('playground.zip', bytes, 'application/zip');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Exported $count files to Downloads/${saved ?? 'playground.zip'}'
+            '${skipped > 0 ? ' ($skipped skipped: too large / not text)' : ''}',
+          ),
+          action: saved != null && saved.contains('/')
+              ? SnackBarAction(label: 'Share', onPressed: () => NativeLite.shareFile(saved, 'application/zip'))
+              : null,
+        ),
+      );
+    } catch (e) {
+      _snack('Zip export failed: ${liteReadableError(e)}');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _shareEntry(PlaygroundEntry entry) async {
+    try {
+      final text = await widget.bridge.readPlaygroundFile(ref.read(liteSettingsProvider), entry.path);
+      final saved = await NativeLite.saveToDownloads(
+        _baseName(entry.path),
+        utf8.encode(text),
+        'text/plain',
+      );
+      if (saved != null && saved.contains('/')) {
+        final ok = await NativeLite.shareFile(saved, 'text/plain');
+        if (!ok) _snack('Share khula gelo na. File Downloads e save hoise.');
+      } else {
+        _snack('File Downloads e save hoise: ${saved ?? _baseName(entry.path)}');
+      }
+    } catch (e) {
+      _snack('Share failed: ${liteReadableError(e)}');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(liteSettingsProvider);
@@ -208,6 +290,18 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
             child: SizedBox.square(
               dimension: 40,
               child: Icon(AppIcons.add, size: 20, color: theme.colorScheme.onSurface),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GlassSurface(
+            tier: GlassTier.chrome,
+            circle: true,
+            onTap: _exporting ? null : _exportZip,
+            child: SizedBox.square(
+              dimension: 40,
+              child: _exporting
+                  ? const Padding(padding: EdgeInsets.all(11), child: CircularProgressIndicator(strokeWidth: 2))
+                  : Icon(AppIcons.archive, size: 19, color: theme.colorScheme.onSurface),
             ),
           ),
           const SizedBox(width: 8),
@@ -282,8 +376,8 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            _entries == null ? 'Device storage folder' : '${entries.length} items',
-                            style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                            _entries == null ? 'Device storage folder' : '${entries.length} items · live${_lastRefresh == null ? '' : ' · updated ${_lastRefresh!.hour.toString().padLeft(2, '0')}:${_lastRefresh!.minute.toString().padLeft(2, '0')}:${_lastRefresh!.second.toString().padLeft(2, '0')}'}',
+                            style: theme.textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                           ),
                         ],
                       ),
@@ -315,7 +409,7 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
                     ? null
                     : IconButton(
                         icon: const Icon(AppIcons.close, size: 16),
-                        color: colors.textTertiary,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                         tooltip: 'Clear search',
                         onPressed: () => setState(() {
                           _query = '';
@@ -369,6 +463,16 @@ class _LitePlaygroundPageState extends ConsumerState<LitePlaygroundPage> {
                         : entry.path.contains('/')
                         ? '${entry.path} · ${_formatSize(entry.sizeBytes)}'
                         : _formatSize(entry.sizeBytes),
+                    trailing: entry.isDirectory
+                        ? null
+                        : IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(AppIcons.share, size: 17),
+                            color: theme.colorScheme.onSurfaceVariant,
+                            tooltip: 'Share file',
+                            onPressed: () => _shareEntry(entry),
+                          ),
+                    chevron: entry.isDirectory ? null : false,
                     onTap: () => _openEntry(entry),
                   ),
               ],

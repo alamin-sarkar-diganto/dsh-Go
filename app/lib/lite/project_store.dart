@@ -436,7 +436,12 @@ class ProjectStore {
     List<Map<String, dynamic>> contents,
   ) async {
     final file = await _chatFile(projectId);
-    await file.writeAsString(jsonEncode(contents));
+    final encoded = jsonEncode(contents);
+    await file.writeAsString(encoded);
+    // Auto backup: keep a .bak copy next to the chat history.
+    try {
+      await File('${file.path}.bak').writeAsString(encoded);
+    } catch (_) {}
   }
 
   Future<void> clearChatHistory(String projectId) async {

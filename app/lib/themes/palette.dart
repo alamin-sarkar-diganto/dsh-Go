@@ -53,13 +53,13 @@ abstract final class DshPalette {
   static const ink = Color(0xFF1E232E);
 
   /// 次级文字(≥ 6.2)。
-  static const inkMuted = Color(0xFF4F5562);
+  static const inkMuted = Color(0xFF353C47);
 
   /// 三级文字 · 时间戳、摘要、占位符(≥ 4.6,仍可承载信息)。
-  static const inkFaint = Color(0xFF646974);
+  static const inkFaint = Color(0xFF454C58);
 
   /// 禁用 / 纯装饰(约 2.5,**不得**承载必要信息)。
-  static const inkGhost = Color(0xFFA1A5AC);
+  static const inkGhost = Color(0xFF6A707B);
 
   /// 输入框等交互边界(非文字对比 ≥ 3)。
   static const outlineLight = Color(0xFF7E838D);
@@ -82,9 +82,9 @@ abstract final class DshPalette {
 
   /// 主文字 · 雾白(不是纯白,对深色面 ≥ 10.5)。
   static const paper = Color(0xFFE6E9F0);
-  static const paperMuted = Color(0xFFB6BBC5);
-  static const paperFaint = Color(0xFF9A9EA9);
-  static const paperGhost = Color(0xFF656971);
+  static const paperMuted = Color(0xFFD2D7E1);
+  static const paperFaint = Color(0xFFBCC2CE);
+  static const paperGhost = Color(0xFF9BA1AC);
   static const outlineDark = Color(0xFF737781);
   static const ruleDark = Color(0xFF343841);
   static const shadowNight = Color(0xFF03060D);

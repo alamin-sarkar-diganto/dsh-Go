@@ -63,9 +63,12 @@ class LiteAssistantText extends LiteAgentEvent {
 }
 
 class LiteToolStarted extends LiteAgentEvent {
-  const LiteToolStarted(this.toolName, this.detail);
+  const LiteToolStarted(this.toolName, this.detail, [this.fullDetail = '']);
   final String toolName;
   final String detail;
+
+  /// Full tool args JSON (what is being written) for click-expand.
+  final String fullDetail;
 }
 
 class LiteToolFinished extends LiteAgentEvent {
@@ -180,16 +183,21 @@ class LiteAgentBridge {
 
   // ----------------------------------------------------------------- chat
 
-  AgentSession _sessionFor(LiteProject project, LiteSettings settings) {
+  void cancelAgent(LiteProject project) {
+    _sessions[project.id]?.cancel();
+  }
+
+  AgentSession _sessionFor(LiteProject project, LiteSettings settings,
+      [String? mode]) {
     // A settings change (key/token/model/approval) needs a fresh session;
     // history reloads from disk, so nothing is lost.
-    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}|${settings.playgroundTreeUri}|${settings.thinkingLevel}';
+    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}|${settings.playgroundTreeUri}|${settings.thinkingLevel}|$mode|${settings.extras}';
     final existing = _sessions[project.id];
     if (existing != null && _sessionSettingsKey[project.id] == key) {
       existing.project = project;
       return existing;
     }
-    final session = AgentSession(store: store, project: project, settings: settings, playground: playground);
+    final session = AgentSession(store: store, project: project, settings: settings, playground: playground, mode: mode);
     _sessions[project.id] = session;
     _sessionSettingsKey[project.id] = key;
     return session;
@@ -274,12 +282,17 @@ class LiteAgentBridge {
     required LiteSettings settings,
     required String message,
     required LiteApprovalCallback approval,
+    List<Map<String, dynamic>> attachments = const [],
+    String? mode,
   }) {
-    final session = _sessionFor(project, settings);
-    return session.run(message, approvalCallback: approval).map((event) {
+    final session = _sessionFor(project, settings, mode);
+    return session
+        .run(message, approvalCallback: approval, attachments: attachments)
+        .map((event) {
       return switch (event) {
         AssistantTextEvent(:final text) => LiteAssistantText(text),
-        ToolStartedEvent(:final toolName, :final argsSummary) => LiteToolStarted(toolName, argsSummary),
+        ToolStartedEvent(:final toolName, :final argsSummary, :final detail) =>
+          LiteToolStarted(toolName, argsSummary, detail),
         ToolFinishedEvent(:final toolName, :final ok, :final summary) =>
           LiteToolFinished(toolName, ok: ok, summary: summary),
         AgentProgressEvent(:final message) => LiteProgress(message),
