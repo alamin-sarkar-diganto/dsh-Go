@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -8,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../ui/common/empty_view.dart';
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
+import '../zip_tools.dart';
 import 'agent_bridge.dart';
 
 /// Chat with the agent for one project (or the separate Playground chat):
@@ -190,10 +193,71 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     try {
       final picked = await NativeLite.pickFiles();
       if (!mounted || picked.isEmpty) return;
-      setState(() => _attachments = [..._attachments, ...picked]);
+      final ok = picked.where((f) => f['error'] == null).toList();
+      final failed = picked.where((f) => f['error'] != null).toList();
+      if (ok.isNotEmpty) {
+        setState(() => _attachments = [..._attachments, ...ok]);
+        _snack('Attachment add hoise: ${ok.map((f) => f['name'] ?? 'file').join(', ')}');
+      }
+      for (final f in failed) {
+        _snack('${f['name'] ?? 'file'}: ${f['error']}');
+      }
     } catch (e) {
       _snack('File pick failed: $e');
     }
+  }
+
+  Future<void> _previewAttachment(BuildContext context, Map<String, dynamic> file) async {
+    final name = '${file['name'] ?? 'file'}';
+    final mime = '${file['mime'] ?? ''}';
+    final path = file['path'] as String?;
+    Widget body;
+    if (mime.startsWith('image/') && path != null && File(path).existsSync()) {
+      body = Image.file(File(path), fit: BoxFit.contain);
+    } else if ((name.toLowerCase().endsWith('.zip') || mime.contains('zip')) && path != null) {
+      try {
+        final entries = decodeZip(await File(path).readAsBytes(), withContent: false);
+        body = SingleChildScrollView(
+          child: SelectableText(
+            entries.isEmpty
+                ? 'Zip khali.'
+                : entries.map((e) => '${e.isDirectory ? '📁' : '📄'} ${e.path} (${e.sizeBytes} B)').join('\n'),
+          ),
+        );
+      } catch (e) {
+        body = Text('Zip preview holo na: $e');
+      }
+    } else if (path != null && (mime.startsWith('text/') || name.endsWith('.md') || name.endsWith('.txt') || name.endsWith('.json') || name.endsWith('.dart') || name.endsWith('.kt'))) {
+      try {
+        final bytes = await File(path).readAsBytes();
+        body = SingleChildScrollView(child: SelectableText(utf8.decode(bytes.take(20000).toList(), allowMalformed: true)));
+      } catch (e) {
+        body = Text('Preview holo na: $e');
+      }
+    } else {
+      body = Text('$name\n$mime\n${file['size'] ?? '?'} bytes\n\nPreview nai ei format e, Open/Share diye khulo.');
+    }
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+        content: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 420, maxWidth: 520), child: body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          TextButton(onPressed: () { Navigator.pop(ctx); _shareAttachment(file); }, child: const Text('Share')),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final target = '${file['path'] ?? file['uri'] ?? ''}';
+              final ok = target.isNotEmpty && await NativeLite.openFile(target, mime.isEmpty ? '*/*' : mime);
+              if (!ok) _snack('Open khula gelo na, Share try koro.');
+            },
+            child: const Text('Open'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _shareAttachment(Map<String, dynamic> file) async {
@@ -261,7 +325,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       setState(() {
         _items = [
           ..._items,
-          LiteChatItem(kind: LiteChatKind.user, text: text),
+          LiteChatItem(kind: LiteChatKind.user, text: text, attachments: attachments),
           LiteChatItem(
             kind: LiteChatKind.error,
             text: 'No Gemini API key yet. Add your AI Studio key in Settings, then send again.',
@@ -269,6 +333,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
         ];
       });
       _composer.clear();
+      setState(() => _attachments = []);
       _scrollToBottom();
       return;
     }
@@ -277,7 +342,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       _attachments = [];
       _activity = [];
       _logActivity('> $text');
-      _items = [..._items, LiteChatItem(kind: LiteChatKind.user, text: text)];
+      _items = [..._items, LiteChatItem(kind: LiteChatKind.user, text: text, attachments: attachments)];
       _running = true;
     });
     _scrollToBottom();
@@ -399,6 +464,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                       itemBuilder: (context, index) {
                         if (index < _items.length) {
                           return _ChatRow(
+                            onPreviewAttachment: (f) => _previewAttachment(context, f),
                             item: _items[index],
                             chatSize: _chatSize,
                             collapseWhenDone: widget.settings.boolExtra('collapseSteps', fallback: true),
@@ -589,11 +655,24 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               if (_attachments.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Wrap(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Attachment add hoise (${_attachments.length}) — tap kore preview, send korle agent pabe',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
+                        for (var i = 0; i < _attachments.length; i++) _attachmentChip(context, _attachments[i], i),
+                      ],
+                      ),
                     ],
                   ),
                 ),
@@ -620,9 +699,12 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     return DecoratedBox(
       decoration: ShapeDecoration(
         color: scheme.surfaceContainerLowest.withValues(alpha: 0.95),
-        shape: AppShape.outlined(scheme.outlineVariant, radius: AppShape.md),
+        shape: AppShape.outlined(scheme.primary, radius: AppShape.md),
       ),
-      child: Padding(
+      child: InkWell(
+        onTap: () => _previewAttachment(context, file),
+        borderRadius: AppShape.radiusMd,
+        child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -653,6 +735,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               onPressed: () => setState(() => _attachments = [..._attachments]..removeAt(index)),
             ),
           ],
+        ),
         ),
       ),
     );
@@ -971,10 +1054,11 @@ class _WorkingRowState extends State<_WorkingRow> {
 }
 
 class _ChatRow extends StatelessWidget {
-  const _ChatRow({required this.item, required this.chatSize, required this.collapseWhenDone});
+  const _ChatRow({required this.item, required this.chatSize, required this.collapseWhenDone, this.onPreviewAttachment});
   final LiteChatItem item;
   final double chatSize;
   final bool collapseWhenDone;
+  final ValueChanged<Map<String, dynamic>>? onPreviewAttachment;
 
   @override
   Widget build(BuildContext context) {
@@ -998,9 +1082,46 @@ class _ChatRow extends StatelessWidget {
                     decoration: ShapeDecoration(color: surfaces.userBubble, shape: AppShape.bubble),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      child: SelectableText(
-                        item.text,
-                        style: AppType.chatBody(context, scale: scale, color: surfaces.onUserBubble),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SelectableText(
+                            item.text,
+                            style: AppType.chatBody(context, scale: scale, color: surfaces.onUserBubble),
+                          ),
+                          for (final f in item.attachments) ...[
+                            const SizedBox(height: 8),
+                            InkWell(
+                              onTap: () => onPreviewAttachment?.call(f),
+                              borderRadius: AppShape.radiusMd,
+                              child: DecoratedBox(
+                                decoration: ShapeDecoration(
+                                  color: scheme.surfaceContainerLowest.withValues(alpha: 0.95),
+                                  shape: AppShape.outlined(scheme.primary, radius: AppShape.md),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon('${f['mime'] ?? ''}'.startsWith('image/') ? AppIcons.image : AppIcons.document, size: 18, color: scheme.onSurface),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          '${f['name'] ?? 'file'} · ${f['size'] ?? '?'} bytes — tap kore open',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ),

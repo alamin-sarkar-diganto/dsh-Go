@@ -394,6 +394,11 @@ class NativeLite {
       await _call<bool>('shareFile', {'target': pathOrUri, 'mime': mime}) ??
       false;
 
+  /// Open a picked file in another app (ACTION_VIEW).
+  static Future<bool> openFile(String pathOrUri, String mime) async =>
+      await _call<bool>('openFile', {'target': pathOrUri, 'mime': mime}) ??
+      false;
+
   /// Save bytes to Downloads (zip export). Returns saved name/path.
   static Future<String?> saveToDownloads(
       String name, List<int> bytes, String mime) async {

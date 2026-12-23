@@ -123,6 +123,12 @@ class NativeLiteHandler(private val activity: Activity) {
                     }
                 }
             }
+            "openFile" -> result.success(
+                openFile(
+                    call.argument<String>("target") ?: "",
+                    call.argument<String>("mime") ?: "*/*"
+                )
+            )
             "shareFile" -> result.success(
                 shareFile(
                     call.argument<String>("target") ?: "",
@@ -462,6 +468,29 @@ class NativeLiteHandler(private val activity: Activity) {
             }
         }
         return target.absolutePath
+    }
+
+    private fun openFile(target: String, mime: String): Boolean {
+        if (target.isBlank()) return false
+        return try {
+            val uri: Uri = if (target.startsWith("content://")) {
+                Uri.parse(target)
+            } else {
+                val file = File(target.removePrefix("file://"))
+                if (!file.exists()) return false
+                FileProvider.getUriForFile(
+                    activity, "${activity.packageName}.fileprovider", file
+                )
+            }
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(Intent.createChooser(view, "Open file"))
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun shareFile(target: String, mime: String): Boolean {

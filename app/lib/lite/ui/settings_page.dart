@@ -459,6 +459,32 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   },
                 ),
               LiteSettingsTile(
+                icon: AppIcons.archive,
+                tint: 6,
+                title: 'Agent tools (zip shoho)',
+                subtitle: 'zip_list · zip_extract · zip_export · read/write/edit · grep/find · web_search · github_push · build_apk · phone_control',
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Agent tools'),
+                    content: const SingleChildScrollView(
+                      child: SelectableText(
+                        'Zip: zip_list (zip na khule file list), zip_extract (workspace e extract), zip_export\n'
+                        'File: read, write, edit, ls, find, grep, read_file, write_file, edit_file, list_files, search_code\n'
+                        'Web: web_search, fetch_website\n'
+                        'GitHub/APK: github_push, build_apk, build_status, download_apk\n'
+                        'Playground: playground_list/read/write/edit/search\n'
+                        'Plugin: plugin_list, plugin_install\n'
+                        'Phone: phone_control (Basic Accessibility / ADB-Shizuku)\n'
+                        'Other: bash (built-in + Actions), undo_last_change\n\n'
+                        'Chat e zip attach kore bolo: zip_list diye dekho, zip_extract kore extract koro.',
+                      ),
+                    ),
+                    actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+                  ),
+                ),
+              ),
+              LiteSettingsTile(
                 icon: AppIcons.pluginInventory,
                 tint: 5,
                 title: 'Plugin market',

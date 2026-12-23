@@ -44,7 +44,7 @@ enum LiteChatKind { user, assistant, tool, progress, error }
 /// One rendered chat row. Tool rows mutate [toolOk]/[toolDetail] when the
 /// matching finish event (or history functionResponse) arrives.
 class LiteChatItem {
-  LiteChatItem({required this.kind, this.text = '', this.toolName, this.toolDetail, this.toolOk});
+  LiteChatItem({required this.kind, this.text = '', this.toolName, this.toolDetail, this.toolOk, this.attachments = const []});
 
   final LiteChatKind kind;
   String text;
@@ -53,6 +53,7 @@ class LiteChatItem {
 
   /// null = still running (or unknown from history), true/false = finished.
   bool? toolOk;
+  final List<Map<String, dynamic>> attachments;
 }
 
 sealed class LiteAgentEvent {
