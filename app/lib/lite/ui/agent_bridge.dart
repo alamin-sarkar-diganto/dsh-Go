@@ -164,18 +164,32 @@ class LiteAgentBridge {
 
   Future<LiteProject?> getProject(String projectId) => store.getProject(projectId);
 
+  /// Pi-style session fork: a new project with the same files and a copy
+  /// of the chat history, so the conversation can branch. The GitHub
+  /// repo link is NOT copied; the fork pushes to its own repo.
+  Future<LiteProject> forkProject(LiteProject project) async {
+    final fork = await store.createProject('${project.name} (fork)');
+    for (final file in await store.listFiles(project.id)) {
+      final bytes = await store.readFileBytes(project.id, file.path);
+      await store.writeFileBytes(fork.id, file.path, bytes);
+    }
+    final history = await store.loadChatHistory(project.id);
+    await store.saveChatHistory(fork.id, history);
+    return fork;
+  }
+
   // ----------------------------------------------------------------- chat
 
   AgentSession _sessionFor(LiteProject project, LiteSettings settings) {
     // A settings change (key/token/model/approval) needs a fresh session;
     // history reloads from disk, so nothing is lost.
-    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}|${settings.playgroundTreeUri}';
+    final key = '${settings.geminiApiKey}|${settings.githubToken}|${settings.modelId}|${settings.fullAuto}|${settings.playgroundTreeUri}|${settings.thinkingLevel}';
     final existing = _sessions[project.id];
     if (existing != null && _sessionSettingsKey[project.id] == key) {
       existing.project = project;
       return existing;
     }
-    final session = AgentSession(store: store, project: project, settings: settings);
+    final session = AgentSession(store: store, project: project, settings: settings, playground: playground);
     _sessions[project.id] = session;
     _sessionSettingsKey[project.id] = key;
     return session;
@@ -239,7 +253,7 @@ class LiteAgentBridge {
   }
 
   static String? _argsDetail(Map<String, dynamic> args) {
-    for (final key in ['path', 'query', 'message']) {
+    for (final key in ['path', 'pattern', 'command', 'query', 'message']) {
       final value = args[key];
       if (value is String && value.isNotEmpty) return value;
     }

@@ -70,11 +70,15 @@ class GeminiClient {
   GeminiClient({
     required this.apiKey,
     required this.modelId,
+    this.thinkingLevel = 'medium',
     http.Client? httpClient,
   }) : _http = httpClient ?? http.Client();
 
   final String apiKey;
   final String modelId;
+
+  /// Pi-style thinking level: off/minimal/low/medium/high/xhigh/max.
+  final String thinkingLevel;
   final http.Client _http;
 
   static const String _base = 'https://generativelanguage.googleapis.com/v1beta';
@@ -166,15 +170,46 @@ class GeminiClient {
     return match == null ? 0 : double.tryParse(match.group(1)!) ?? 0;
   }
 
-  /// One `generateContent` turn. [contents] is the full history
-  /// (`[{role, parts}, ...]`), [tools] the functionDeclarations list.
+  /// Gemini thinkingConfig for [thinkingLevel], or null to omit it.
+  ///
+  /// Gemini 3-series takes a named `thinkingLevel`
+  /// (minimal/low/medium/high; xhigh/max clamp to high, off omits the
+  /// config entirely — the safe way to ask for no/minimal thinking).
+  /// Other models take a numeric `thinkingBudget` (-1 = dynamic/max).
+  Map<String, dynamic>? get _thinkingConfig {
+    final level = thinkingLevel.trim().toLowerCase();
+    if (modelId.contains('gemini-3')) {
+      return switch (level) {
+        'off' => null,
+        'minimal' => {'thinkingLevel': 'minimal'},
+        'low' => {'thinkingLevel': 'low'},
+        'high' || 'xhigh' || 'max' => {'thinkingLevel': 'high'},
+        _ => {'thinkingLevel': 'medium'},
+      };
+    }
+    final budget = switch (level) {
+      'off' => 0,
+      'minimal' => 512,
+      'low' => 1024,
+      'high' => 16384,
+      'xhigh' => 32768,
+      'max' => -1,
+      _ => 4096,
+    };
+    return {'thinkingBudget': budget};
+  }
+
+  /// One `generateContent` turn. Pass an empty [tools] list for a plain
+  /// text call (e.g. context compaction): tools/toolConfig are omitted.
   /// Retries 429/500/503 with backoff; never retries 400/401/403/404.
   Future<GeminiTurn> generate({
     required String systemInstruction,
     required List<Map<String, dynamic>> contents,
     required List<Map<String, dynamic>> tools,
+    int maxOutputTokens = 65536,
   }) async {
     final uri = Uri.parse('$_base/models/$modelId:generateContent');
+    final thinking = _thinkingConfig;
     final body = jsonEncode({
       'systemInstruction': {
         'parts': [
@@ -182,13 +217,18 @@ class GeminiClient {
         ],
       },
       'contents': contents,
-      'tools': [
-        {'functionDeclarations': tools},
-      ],
-      'toolConfig': {
-        'functionCallingConfig': {'mode': 'AUTO'},
+      if (tools.isNotEmpty) ...{
+        'tools': [
+          {'functionDeclarations': tools},
+        ],
+        'toolConfig': {
+          'functionCallingConfig': {'mode': 'AUTO'},
+        },
       },
-      'generationConfig': {'maxOutputTokens': 65536},
+      'generationConfig': {
+        'maxOutputTokens': maxOutputTokens,
+        if (thinking != null) 'thinkingConfig': thinking,
+      },
     });
 
     const backoffs = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 15)];

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'gemini_client.dart';
 import 'github_client.dart';
@@ -6,7 +7,24 @@ import 'lite_settings.dart';
 import 'playground_store.dart';
 import 'project_store.dart';
 
-/// Asked before github_push / build_apk when approval mode is "ask".
+/// One workspace entry (project file or Playground file/folder).
+class _WsEntry {
+  const _WsEntry(this.path, this.sizeBytes, this.isDirectory);
+  final String path;
+  final int sizeBytes;
+  final bool isDirectory;
+}
+
+/// A bash built-in failure; becomes an honest tool error, never success.
+class _BashError implements Exception {
+  _BashError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// Asked before github_push / build_apk, Playground writes/edits and
+/// bash write commands (mkdir/cp/mv/rm) when approval mode is "ask".
 /// Return true to allow, false to decline.
 typedef ApprovalCallback = Future<bool> Function(
   String toolName,
@@ -86,7 +104,134 @@ class AgentTools {
     Map<String, dynamic> str(String description) =>
         {'type': 'STRING', 'description': description};
 
+    Map<String, dynamic> integer(String description) =>
+        {'type': 'INTEGER', 'description': description};
+
+    Map<String, dynamic> boolean(String description) =>
+        {'type': 'BOOLEAN', 'description': description};
+
+    Map<String, dynamic> workspace() => {
+          'type': 'STRING',
+          'enum': ['project', 'playground'],
+          'description': 'Which workspace: "project" (current app '
+              'project) or "playground" (device folder the user picked). '
+              'Default: playground when a folder is picked, else '
+              'project. For Android app code always pass "project".',
+        };
+
     return [
+      // Pi-named tool set (primary). The read_file/playground_* tools
+      // below remain as aliases.
+      tool(
+        'read',
+        'Read a text file with line numbers. offset is the 1-based '
+            'first line, limit the number of lines (default 2000, cap '
+            '2000 lines / 100KB; truncation is noted so you can page '
+            'with offset). Image files return size/mime metadata only '
+            '(pixels are not visible to you).',
+        {
+          'path': str('Workspace-relative path'),
+          'offset': integer('First line to read, 1-based (default 1)'),
+          'limit': integer('Max lines to return (default 2000)'),
+          'workspace': workspace(),
+        },
+        ['path'],
+      ),
+      tool(
+        'write',
+        'Create or overwrite a text file with the full content given. '
+            'Parent folders are created automatically. Playground '
+            'writes ask the user first in ask mode.',
+        {
+          'path': str('Workspace-relative path'),
+          'content': str('Complete file content (plain text, not base64)'),
+          'workspace': workspace(),
+        },
+        ['path', 'content'],
+      ),
+      tool(
+        'edit',
+        'Apply exact-text edits to a file. Each old_text must occur '
+            'exactly once in the file and edits must not overlap; '
+            'read the file first and copy old_text exactly (without '
+            'the line numbers read adds). Returns a diff summary.',
+        {
+          'path': str('Workspace-relative path'),
+          'edits': {
+            'type': 'ARRAY',
+            'description': 'List of {old_text, new_text} replacements',
+            'items': {
+              'type': 'OBJECT',
+              'properties': {
+                'old_text': str('Exact unique text to replace'),
+                'new_text': str('Replacement text'),
+              },
+              'required': ['old_text', 'new_text'],
+            },
+          },
+          'old_text': str('Single-edit form: exact unique text to replace'),
+          'new_text': str('Single-edit form: replacement text'),
+          'workspace': workspace(),
+        },
+        ['path'],
+      ),
+      tool(
+        'ls',
+        'List one directory level (folders end with /), sorted. '
+            'Default path is the workspace root.',
+        {
+          'path': str('Directory path relative to the workspace root'),
+          'limit': integer('Max entries (default 500)'),
+          'workspace': workspace(),
+        },
+        [],
+      ),
+      tool(
+        'find',
+        'Find files/folders by glob pattern (** crosses folders, * and '
+            '? stay within one level, {a,b} alternates). A pattern '
+            'without / matches basenames anywhere.',
+        {
+          'pattern': str('Glob, e.g. **/*.kt or MainActivity.kt'),
+          'path': str('Folder to search under (default root)'),
+          'limit': integer('Max matches (default 500)'),
+          'workspace': workspace(),
+        },
+        ['pattern'],
+      ),
+      tool(
+        'grep',
+        'Search file contents by regex (case-sensitive). Invalid '
+            'regex falls back to a literal search, noted in the '
+            'result. Returns path/line/text hits with optional '
+            'context lines.',
+        {
+          'pattern': str('Regex pattern (or literal text with literal=true)'),
+          'path': str('File or folder to search (default whole workspace)'),
+          'glob': str('Only search files matching this glob, e.g. *.kt'),
+          'limit': integer('Max hits (default 100)'),
+          'context': integer('Context lines around each hit (default 0)'),
+          'literal': boolean('Treat pattern as literal text, not regex'),
+          'workspace': workspace(),
+        },
+        ['pattern'],
+      ),
+      tool(
+        'bash',
+        'Run ONE built-in command. There is NO real shell/runtime on '
+            'the phone: only pwd, ls, cat, echo, date, find, grep, '
+            'head, tail, wc, mkdir, cp, mv, rm (project files only), '
+            'clear, help. No pipes/redirection/chaining/variables. '
+            'gradle/npm/git/python etc. cannot run here; builds go '
+            'through github_push + build_apk (GitHub Actions). '
+            'Write commands (mkdir/cp/mv/rm) ask first in ask mode.',
+        {
+          'command': str('One simple command, e.g. ls app/src'),
+          'timeout': integer('Timeout in seconds (built-ins are instant)'),
+          'workspace': workspace(),
+        },
+        ['command'],
+      ),
       tool(
         'read_file',
         'Read a text file from the project. Returns its full content.',
@@ -209,6 +354,20 @@ class AgentTools {
   Future<Map<String, dynamic>> execute(GeminiFunctionCall call) async {
     try {
       switch (call.name) {
+        case 'read':
+          return await _piRead(call.args);
+        case 'write':
+          return await _piWrite(call);
+        case 'edit':
+          return await _piEdit(call);
+        case 'ls':
+          return await _piLs(call.args);
+        case 'find':
+          return await _piFind(call.args);
+        case 'grep':
+          return await _piGrep(call.args);
+        case 'bash':
+          return await _piBash(call);
         case 'read_file':
           return await _readFile(call.args);
         case 'write_file':
@@ -449,6 +608,1149 @@ class AgentTools {
       }
     }
     return {'ok': true, 'hits': hits};
+  }
+
+  // ------------------------------------------------------------- Pi tools
+  //
+  // Pi-named tool set (read/write/edit/ls/find/grep/bash) implemented in
+  // Dart over the two Lite workspaces: the current project folder and the
+  // Playground SAF folder. `workspace` picks one; the default is the
+  // Playground when a folder is picked, otherwise the project. The older
+  // read_file/write_file/... and playground_* tools stay as aliases.
+  //
+  // bash is NOT a real shell (no local runtime on the phone): it is a
+  // small built-in interpreter for file inspection/manipulation commands.
+  // Anything else fails honestly and points at github_push + build_apk.
+
+  static const int _piMaxReadLines = 2000;
+  static const int _piMaxReadChars = 100 * 1024;
+
+  static const Map<String, String> _imageMimeTypes = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+  };
+
+  String _workspaceOf(Map<String, dynamic> args) {
+    final raw = (args['workspace'] as String?)?.trim().toLowerCase();
+    if (raw == null || raw.isEmpty) {
+      return context.settings.hasPlayground ? 'playground' : 'project';
+    }
+    if (raw != 'project' && raw != 'playground') {
+      throw ProjectStoreException(
+        "workspace must be 'project' or 'playground', got '$raw'.",
+      );
+    }
+    return raw;
+  }
+
+  int _intArg(
+    Map<String, dynamic> args,
+    String key,
+    int fallback, {
+    required int min,
+    required int max,
+  }) {
+    final value = args[key];
+    final parsed = value is num
+        ? value.toInt()
+        : value is String
+            ? int.tryParse(value.trim())
+            : null;
+    if (parsed == null) return fallback;
+    return parsed.clamp(min, max);
+  }
+
+  /// Normalizes a workspace-relative path: strips a leading `/` (and a
+  /// leading `project/`/`playground/` segment after it, so paths printed
+  /// by bash `pwd` work), resolves `.`/`..` inside the workspace, and
+  /// rejects escaping it. Returns '' for the root when [allowRoot].
+  String _normalizeRel(String path, {bool allowRoot = false}) {
+    var clean = path.replaceAll(r'\', '/').trim();
+    final hadLeadingSlash = clean.startsWith('/');
+    if (hadLeadingSlash) clean = clean.replaceFirst(RegExp(r'^/+'), '');
+    final segments = <String>[];
+    for (final seg in clean.split('/')) {
+      if (seg.isEmpty || seg == '.') continue;
+      if (seg == '~' && segments.isEmpty) continue;
+      if (seg == '..') {
+        if (segments.isEmpty) {
+          throw ProjectStoreException(
+            'Path escapes the workspace folder: $path',
+          );
+        }
+        segments.removeLast();
+        continue;
+      }
+      segments.add(seg);
+    }
+    if (hadLeadingSlash &&
+        segments.isNotEmpty &&
+        (segments.first == 'project' || segments.first == 'playground')) {
+      segments.removeAt(0);
+    }
+    if (segments.isEmpty && !allowRoot) {
+      throw ProjectStoreException('Invalid file path: $path');
+    }
+    return segments.join('/');
+  }
+
+  Future<List<_WsEntry>> _wsEntries(String workspace) async {
+    if (workspace == 'playground') {
+      final entries = await context.playground.listFiles(_playgroundUri());
+      return entries
+          .map((e) => _WsEntry(e.path, e.sizeBytes, e.isDirectory))
+          .toList();
+    }
+    final files = await context.store.listFiles(context.project.id);
+    return files.map((f) => _WsEntry(f.path, f.sizeBytes, false)).toList();
+  }
+
+  /// Every path in the workspace mapped to isDirectory, including parent
+  /// folders derived from file paths (the project listing is files-only).
+  Map<String, bool> _allPaths(List<_WsEntry> entries) {
+    final paths = <String, bool>{};
+    for (final entry in entries) {
+      paths[entry.path] = entry.isDirectory;
+      final parts = entry.path.split('/');
+      for (var i = 1; i < parts.length; i++) {
+        paths.putIfAbsent(parts.sublist(0, i).join('/'), () => true);
+      }
+    }
+    return paths;
+  }
+
+  Future<String> _wsRead(String workspace, String path) {
+    if (workspace == 'playground') {
+      return context.playground.readFile(_playgroundUri(), path);
+    }
+    return context.store.readFile(context.project.id, path);
+  }
+
+  Future<void> _wsWrite(String workspace, String path, String content) {
+    if (workspace == 'playground') {
+      return context.playground.writeFile(_playgroundUri(), path, content);
+    }
+    return context.store.writeFile(context.project.id, path, content);
+  }
+
+  bool _isBinaryPath(String path) {
+    final lower = path.toLowerCase();
+    return _binaryExtensions.any(lower.endsWith) ||
+        _imageMimeTypes.keys.any(lower.endsWith);
+  }
+
+  static List<String> _contentLines(String content) {
+    if (content.isEmpty) return const [];
+    final lines = content.split('\n');
+    if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
+    return lines;
+  }
+
+  Future<Map<String, dynamic>> _piRead(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final path = _normalizeRel(_arg(args, 'path'));
+    final lower = path.toLowerCase();
+    String? mime;
+    for (final e in _imageMimeTypes.entries) {
+      if (lower.endsWith(e.key)) mime = e.value;
+    }
+    if (mime != null) {
+      final entries = await _wsEntries(workspace);
+      _WsEntry? entry;
+      for (final e in entries) {
+        if (e.path == path) entry = e;
+      }
+      if (entry == null || entry.isDirectory) {
+        throw ProjectStoreException('File not found: $path');
+      }
+      return {
+        'ok': true,
+        'path': path,
+        'workspace': workspace,
+        'is_image': true,
+        'mime_type': mime,
+        'size_bytes': entry.sizeBytes,
+        'note': 'Image file. Its pixels are not sent to the model in '
+            'this version, so you cannot see it; only this metadata is '
+            'available. Ask the user to describe it if needed.',
+      };
+    }
+    if (_isBinaryPath(path)) {
+      throw ProjectStoreException(
+        'Binary file, cannot read as text: $path',
+      );
+    }
+    final offset = _intArg(args, 'offset', 1, min: 1, max: 1 << 30);
+    final limit =
+        _intArg(args, 'limit', _piMaxReadLines, min: 1, max: _piMaxReadLines);
+    final lines = _contentLines(await _wsRead(workspace, path));
+    final total = lines.length;
+    if (offset > total) {
+      return {
+        'ok': true,
+        'path': path,
+        'workspace': workspace,
+        'content': '',
+        'total_lines': total,
+        'start_line': offset,
+        'end_line': total,
+        'truncated': false,
+        'note': 'offset $offset is past the end of the file '
+            '($total lines).',
+      };
+    }
+    final buffer = StringBuffer();
+    var endLine = offset - 1;
+    final lastWanted = (offset + limit - 1).clamp(0, total);
+    for (var lineNo = offset; lineNo <= lastWanted; lineNo++) {
+      final rendered = '$lineNo: ${lines[lineNo - 1]}';
+      if (buffer.isNotEmpty &&
+          buffer.length + rendered.length + 1 > _piMaxReadChars) {
+        break;
+      }
+      if (buffer.isNotEmpty) buffer.write('\n');
+      buffer.write(rendered.length > _piMaxReadChars
+          ? '${rendered.substring(0, _piMaxReadChars)}...(line truncated)'
+          : rendered);
+      endLine = lineNo;
+    }
+    final truncated = endLine < total;
+    return {
+      'ok': true,
+      'path': path,
+      'workspace': workspace,
+      'content': buffer.toString(),
+      'total_lines': total,
+      'start_line': offset,
+      'end_line': endLine,
+      'truncated': truncated,
+      if (truncated)
+        'note': 'Truncated: showing lines $offset-$endLine of $total '
+            '(cap $_piMaxReadLines lines / 100KB). Call read again with '
+            'offset=${endLine + 1} to continue. Line numbers are not '
+            'part of the file; strip them before using text in edit.',
+    };
+  }
+
+  Future<Map<String, dynamic>> _piWrite(GeminiFunctionCall call) async {
+    final workspace = _workspaceOf(call.args);
+    final path = _normalizeRel(_arg(call.args, 'path'));
+    final content = call.args['content'];
+    if (content is! String) {
+      throw ProjectStoreException('Missing required argument: content');
+    }
+    // Playground writes ask first (device storage); project writes keep
+    // the existing no-approval behaviour.
+    if (workspace == 'playground' && !await _approved(call)) {
+      return _declined(call.name);
+    }
+    await _wsWrite(workspace, path, content);
+    return {
+      'ok': true,
+      'path': path,
+      'workspace': workspace,
+      'bytes': utf8.encode(content).length,
+    };
+  }
+
+  Future<Map<String, dynamic>> _piEdit(GeminiFunctionCall call) async {
+    final workspace = _workspaceOf(call.args);
+    final path = _normalizeRel(_arg(call.args, 'path'));
+    final edits = <(String, String)>[];
+    final rawEdits = call.args['edits'];
+    if (rawEdits is List && rawEdits.isNotEmpty) {
+      for (final raw in rawEdits) {
+        if (raw is! Map) {
+          throw ProjectStoreException(
+            'Each edit must be an object {old_text, new_text}.',
+          );
+        }
+        final oldText = raw['old_text'] ?? raw['oldText'];
+        final newText = raw['new_text'] ?? raw['newText'];
+        if (oldText is! String || oldText.isEmpty) {
+          throw ProjectStoreException(
+            'Each edit needs a non-empty old_text.',
+          );
+        }
+        edits.add((oldText, newText is String ? newText : ''));
+      }
+    } else {
+      final oldText = call.args['old_text'] ?? call.args['oldText'];
+      final newText = call.args['new_text'] ?? call.args['newText'];
+      if (oldText is! String || oldText.isEmpty) {
+        throw ProjectStoreException(
+          'Missing required argument: edits (or old_text/new_text).',
+        );
+      }
+      edits.add((oldText, newText is String ? newText : ''));
+    }
+    if (workspace == 'playground' && !await _approved(call)) {
+      return _declined(call.name);
+    }
+    final content = await _wsRead(workspace, path);
+
+    // Validate every edit against the ORIGINAL content: each old_text
+    // must occur exactly once, and the matched ranges must not overlap.
+    final ranges = <(int, int, int)>[]; // (start, end, edit index)
+    for (var i = 0; i < edits.length; i++) {
+      final oldText = edits[i].$1;
+      var count = 0;
+      var firstIndex = -1;
+      var from = 0;
+      while (true) {
+        final index = content.indexOf(oldText, from);
+        if (index < 0) break;
+        if (firstIndex < 0) firstIndex = index;
+        count++;
+        from = index + 1; // count overlapping occurrences too
+      }
+      if (count == 0) {
+        throw ProjectStoreException(
+          'Edit ${i + 1}: old_text not found in $path. Read the file '
+          'first and copy the exact text (without line numbers).',
+        );
+      }
+      if (count > 1) {
+        throw ProjectStoreException(
+          'Edit ${i + 1}: old_text matches $count places in $path; it '
+          'must be unique. Include more surrounding context.',
+        );
+      }
+      ranges.add((firstIndex, firstIndex + oldText.length, i));
+    }
+    final sorted = [...ranges]..sort((a, b) => a.$1.compareTo(b.$1));
+    for (var i = 1; i < sorted.length; i++) {
+      if (sorted[i].$1 < sorted[i - 1].$2) {
+        throw ProjectStoreException(
+          'Edits ${sorted[i - 1].$3 + 1} and ${sorted[i].$3 + 1} overlap '
+          'in $path. Merge them into one edit.',
+        );
+      }
+    }
+    var updated = content;
+    for (final range in sorted.reversed) {
+      updated = updated.replaceRange(range.$1, range.$2, edits[range.$3].$2);
+    }
+    await _wsWrite(workspace, path, updated);
+
+    // Unified-diff-ish summary, capped.
+    var linesAdded = 0;
+    var linesRemoved = 0;
+    final diff = StringBuffer();
+    var diffLines = 0;
+    const maxDiffLines = 40;
+    for (var i = 0; i < edits.length; i++) {
+      final oldLines = _contentLines(edits[i].$1);
+      final newLines = _contentLines(edits[i].$2);
+      linesRemoved += oldLines.length;
+      linesAdded += newLines.length;
+      if (diffLines >= maxDiffLines) continue;
+      diff.writeln('@@ edit ${i + 1} @@');
+      diffLines++;
+      for (final line in oldLines) {
+        if (diffLines >= maxDiffLines) break;
+        diff.writeln('- ${_truncate(line, 200)}');
+        diffLines++;
+      }
+      for (final line in newLines) {
+        if (diffLines >= maxDiffLines) break;
+        diff.writeln('+ ${_truncate(line, 200)}');
+        diffLines++;
+      }
+    }
+    return {
+      'ok': true,
+      'path': path,
+      'workspace': workspace,
+      'edits_applied': edits.length,
+      'lines_added': linesAdded,
+      'lines_removed': linesRemoved,
+      'changed_lines': linesAdded + linesRemoved,
+      'diff': diff.toString().trimRight(),
+      if (diffLines >= maxDiffLines) 'diff_truncated': true,
+    };
+  }
+
+  /// One directory level: names sorted alphabetically, folders with a
+  /// trailing `/`. Throws when [dirPath] is a file or does not exist.
+  Future<List<String>> _lsEntries(String workspace, String dirPath) async {
+    if (workspace == 'project') {
+      final base = await context.store.projectDir(context.project.id);
+      final dir =
+          dirPath.isEmpty ? base : Directory('${base.path}/$dirPath');
+      if (await File(dir.path).exists()) {
+        throw ProjectStoreException(
+          'Not a directory: $dirPath (use read for files).',
+        );
+      }
+      if (!await dir.exists()) {
+        if (dirPath.isEmpty) return const [];
+        throw ProjectStoreException('Directory not found: $dirPath');
+      }
+      final names = <String>[];
+      await for (final entity in dir.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        names.add(entity is Directory ? '$name/' : name);
+      }
+      names.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      return names;
+    }
+    final entries = await _wsEntries(workspace);
+    final prefix = dirPath.isEmpty ? '' : '$dirPath/';
+    final children = <String, bool>{};
+    var dirExists = dirPath.isEmpty;
+    for (final entry in entries) {
+      if (entry.path == dirPath) {
+        if (!entry.isDirectory) {
+          throw ProjectStoreException(
+            'Not a directory: $dirPath (use read for files).',
+          );
+        }
+        dirExists = true;
+        continue;
+      }
+      if (!entry.path.startsWith(prefix)) continue;
+      dirExists = true;
+      final rest = entry.path.substring(prefix.length);
+      final slash = rest.indexOf('/');
+      if (slash >= 0) {
+        children[rest.substring(0, slash)] = true;
+      } else {
+        children[rest] = entry.isDirectory;
+      }
+    }
+    if (!dirExists) {
+      throw ProjectStoreException('Directory not found: $dirPath');
+    }
+    final names = children.entries
+        .map((e) => e.value ? '${e.key}/' : e.key)
+        .toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return names;
+  }
+
+  Future<Map<String, dynamic>> _piLs(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final rawPath = args['path'] as String? ?? '';
+    final dirPath = _normalizeRel(rawPath, allowRoot: true);
+    final limit = _intArg(args, 'limit', 500, min: 1, max: 500);
+    final names = await _lsEntries(workspace, dirPath);
+    return {
+      'ok': true,
+      'path': dirPath.isEmpty ? '.' : dirPath,
+      'workspace': workspace,
+      'entries': names.take(limit).toList(),
+      'count': names.length > limit ? limit : names.length,
+      'truncated': names.length > limit,
+    };
+  }
+
+  /// Glob (`**`, `*`, `?`, `{a,b}`) to an anchored RegExp.
+  static RegExp _globRegex(String pattern, {bool caseSensitive = true}) {
+    return RegExp('^${_globFragment(pattern)}\$',
+        caseSensitive: caseSensitive);
+  }
+
+  static String _globFragment(String pattern) {
+    final out = StringBuffer();
+    var i = 0;
+    while (i < pattern.length) {
+      final ch = pattern[i];
+      if (ch == '*') {
+        if (pattern.startsWith('**/', i)) {
+          out.write('(?:.*/)?');
+          i += 3;
+        } else if (pattern.startsWith('**', i)) {
+          out.write('.*');
+          i += 2;
+        } else {
+          out.write('[^/]*');
+          i++;
+        }
+      } else if (ch == '?') {
+        out.write('[^/]');
+        i++;
+      } else if (ch == '{') {
+        final close = pattern.indexOf('}', i);
+        if (close < 0) {
+          out.write(r'\{');
+          i++;
+        } else {
+          final options = pattern.substring(i + 1, close).split(',');
+          out.write('(?:${options.map(_globFragment).join('|')})');
+          i = close + 1;
+        }
+      } else {
+        out.write(RegExp.escape(ch));
+        i++;
+      }
+    }
+    return out.toString();
+  }
+
+  /// A pattern without `/` matches the basename anywhere; with `/` it
+  /// matches the whole workspace-relative path.
+  static bool _globMatches(RegExp regex, String pattern, String path) {
+    if (pattern.contains('/')) return regex.hasMatch(path);
+    return regex.hasMatch(path.split('/').last);
+  }
+
+  Future<List<String>> _findPaths(
+    String workspace,
+    String pattern,
+    String scope, {
+    required int limit,
+    bool caseSensitive = true,
+  }) async {
+    var cleanPattern = pattern.trim().replaceAll(r'\', '/');
+    if (cleanPattern.startsWith('/')) {
+      cleanPattern = cleanPattern.replaceFirst(RegExp(r'^/+'), '');
+    }
+    if (cleanPattern.isEmpty) {
+      throw ProjectStoreException('find pattern must not be empty.');
+    }
+    final regex = _globRegex(cleanPattern, caseSensitive: caseSensitive);
+    final paths = _allPaths(await _wsEntries(workspace));
+    final matches = <String>[];
+    for (final entry in paths.entries) {
+      final path = entry.key;
+      if (scope.isNotEmpty &&
+          path != scope &&
+          !path.startsWith('$scope/')) {
+        continue;
+      }
+      final relative = scope.isEmpty || path == scope
+          ? path
+          : path.substring(scope.length + 1);
+      if (_globMatches(regex, cleanPattern, path) ||
+          (scope.isNotEmpty &&
+              _globMatches(regex, cleanPattern, relative))) {
+        matches.add(entry.value ? '$path/' : path);
+      }
+    }
+    matches.sort();
+    return matches.take(limit).toList();
+  }
+
+  Future<Map<String, dynamic>> _piFind(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final pattern = _arg(args, 'pattern');
+    final scope =
+        _normalizeRel(args['path'] as String? ?? '', allowRoot: true);
+    final limit = _intArg(args, 'limit', 500, min: 1, max: 1000);
+    final matches =
+        await _findPaths(workspace, pattern, scope, limit: limit + 1);
+    return {
+      'ok': true,
+      'pattern': pattern,
+      'workspace': workspace,
+      'matches': matches.take(limit).toList(),
+      'count': matches.length > limit ? limit : matches.length,
+      'truncated': matches.length > limit,
+    };
+  }
+
+  Future<({List<Map<String, dynamic>> hits, bool truncated, String? note})>
+      _grepCore(
+    String workspace,
+    String pattern, {
+    required String scope,
+    String? glob,
+    required int limit,
+    required int contextLines,
+    required bool literal,
+    required bool caseSensitive,
+  }) async {
+    RegExp regex;
+    String? note;
+    if (literal) {
+      regex = RegExp(RegExp.escape(pattern), caseSensitive: caseSensitive);
+    } else {
+      try {
+        regex = RegExp(pattern, caseSensitive: caseSensitive);
+      } on FormatException {
+        regex =
+            RegExp(RegExp.escape(pattern), caseSensitive: caseSensitive);
+        note = 'Pattern is not a valid regex; searched literally instead.';
+      }
+    }
+    final globRegex =
+        (glob == null || glob.trim().isEmpty) ? null : _globRegex(glob.trim());
+    final entries = await _wsEntries(workspace);
+    final scopeIsFile =
+        entries.any((e) => e.path == scope && !e.isDirectory);
+    final hits = <Map<String, dynamic>>[];
+    var truncated = false;
+    for (final entry in entries) {
+      if (hits.length >= limit) {
+        truncated = true;
+        break;
+      }
+      if (entry.isDirectory || entry.sizeBytes > 512 * 1024) continue;
+      if (_isBinaryPath(entry.path)) continue;
+      if (scope.isNotEmpty) {
+        final inScope = scopeIsFile
+            ? entry.path == scope
+            : entry.path.startsWith('$scope/');
+        if (!inScope) continue;
+      }
+      if (globRegex != null &&
+          !_globMatches(globRegex, glob!.trim(), entry.path)) {
+        continue;
+      }
+      final String content;
+      try {
+        content = await _wsRead(workspace, entry.path);
+      } catch (_) {
+        continue; // unreadable / non-UTF-8 file: skip, not fatal
+      }
+      final lines = content.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (!regex.hasMatch(lines[i])) continue;
+        if (hits.length >= limit) {
+          truncated = true;
+          break;
+        }
+        hits.add({
+          'path': entry.path,
+          'line': i + 1,
+          'text': _truncate(lines[i].trim(), 300),
+          if (contextLines > 0) ...{
+            'context_before': [
+              for (var j = (i - contextLines).clamp(0, i); j < i; j++)
+                _truncate(lines[j], 300),
+            ],
+            'context_after': [
+              for (var j = i + 1;
+                  j <= (i + contextLines).clamp(0, lines.length - 1);
+                  j++)
+                _truncate(lines[j], 300),
+            ],
+          },
+        });
+      }
+    }
+    return (hits: hits, truncated: truncated, note: note);
+  }
+
+  Future<Map<String, dynamic>> _piGrep(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final pattern = _arg(args, 'pattern');
+    final scope =
+        _normalizeRel(args['path'] as String? ?? '', allowRoot: true);
+    final limit = _intArg(args, 'limit', 100, min: 1, max: 500);
+    final contextLines = _intArg(args, 'context', 0, min: 0, max: 10);
+    final result = await _grepCore(
+      workspace,
+      pattern,
+      scope: scope,
+      glob: args['glob'] as String?,
+      limit: limit,
+      contextLines: contextLines,
+      literal: args['literal'] == true,
+      caseSensitive: true,
+    );
+    return {
+      'ok': true,
+      'pattern': pattern,
+      'workspace': workspace,
+      'hits': result.hits,
+      'count': result.hits.length,
+      'truncated': result.truncated,
+      if (result.note != null) 'note': result.note,
+    };
+  }
+
+  // ------------------------------------------------------------------ bash
+  //
+  // Built-in safe command interpreter. Supported: pwd, ls, cat, echo,
+  // date, find, grep, head, tail, wc, mkdir, cp, mv, rm (project only),
+  // clear, help. No pipes/redirection/chaining/variables, no real
+  // binaries: gradle/npm/git/python/... fail with an honest pointer to
+  // github_push + build_apk (GitHub Actions). Never fake success.
+
+  static const String _bashHelp =
+      'Built-in commands (no real shell on this phone):\n'
+      '  pwd                       workspace root\n'
+      '  ls [path]                 list one directory level\n'
+      '  cat <path>                print a text file (2000-line cap)\n'
+      '  echo <text...>            print text\n'
+      '  date                      current date/time\n'
+      '  find <glob> [path]        find paths by glob, e.g. find "**/*.kt"\n'
+      '  grep [-i] [-F] <pattern> [path]\n'
+      '  head|tail [-n N] <path>\n'
+      '  wc [-l|-w|-c] <path>\n'
+      '  mkdir [-p] <path>         create a folder (asks first)\n'
+      '  cp <src> <dst>            copy a text file (asks first)\n'
+      '  mv <src> <dst>            move a text file (asks first)\n'
+      '  rm <path>                 delete a project file (asks first)\n'
+      '  clear, help\n'
+      'No pipes, redirection, chaining or variables. Builds/runs go '
+      'through github_push + build_apk (GitHub Actions).';
+
+  Future<Map<String, dynamic>> _piBash(GeminiFunctionCall call) async {
+    final workspace = _workspaceOf(call.args);
+    final command = (call.args['command'] as String? ?? '').trim();
+    Map<String, dynamic> fail(String error, {int exitCode = 1}) => {
+          'ok': false,
+          'command': command,
+          'workspace': workspace,
+          'exit_code': exitCode,
+          'output': '',
+          'error': _truncate(error, _maxErrorChars),
+        };
+    if (command.isEmpty) return fail('bash: empty command.');
+    final timeout = call.args['timeout'];
+    if (timeout != null && (timeout is! num || timeout <= 0)) {
+      return fail('bash: timeout must be a positive number of seconds.');
+    }
+    try {
+      final operator = _unsupportedOperator(command);
+      if (operator != null) {
+        return fail(
+          'bash: "$operator" is not supported. This is a built-in '
+          'command interpreter, not a real shell: one simple command '
+          'per call, no pipes/redirection/chaining/variables. Run '
+          'separate bash calls, or use the read/grep/find tools.',
+        );
+      }
+      final tokens = _shellTokens(command);
+      if (tokens.isEmpty) return fail('bash: empty command.');
+      final name = tokens.first.split('/').last.toLowerCase();
+      final rest = tokens.sublist(1);
+      const writeCommands = {'mkdir', 'cp', 'mv', 'rm'};
+      if (writeCommands.contains(name) && !await _approved(call)) {
+        return {..._declined(call.name), 'exit_code': 1, 'output': ''};
+      }
+      final (output, exitCode) = await _bashRun(workspace, name, rest);
+      return {
+        'ok': true,
+        'command': command,
+        'workspace': workspace,
+        'exit_code': exitCode,
+        'output': _truncate(output, _piMaxReadChars),
+        if (output.length > _piMaxReadChars) 'truncated': true,
+      };
+    } on _BashError catch (e) {
+      return fail(e.message);
+    } catch (e) {
+      return fail('bash: $e');
+    }
+  }
+
+  /// First unsupported shell operator outside quotes, or null.
+  static String? _unsupportedOperator(String command) {
+    String? quote;
+    for (var i = 0; i < command.length; i++) {
+      final ch = command[i];
+      if (quote == "'") {
+        if (ch == "'") quote = null;
+        continue;
+      }
+      if (quote == '"') {
+        if (ch == r'\') i++;
+        if (ch == '"') quote = null;
+        continue;
+      }
+      if (ch == "'" || ch == '"') {
+        quote = ch;
+      } else if (ch == '\n') {
+        return 'newline (one command per call)';
+      } else if (ch == '|' || ch == ';' || ch == '>' || ch == '<' ||
+          ch == '`' || ch == '&') {
+        return ch;
+      } else if (ch == r'$' && i + 1 < command.length) {
+        final next = command[i + 1];
+        if (RegExp(r'[A-Za-z_{(@#?!*0-9-]').hasMatch(next)) {
+          return 'variable expansion';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Shell-like tokenizing: single quotes literal, double quotes allow
+  /// \" and \\, backslash escapes outside quotes.
+  static List<String> _shellTokens(String command) {
+    final tokens = <String>[];
+    final current = StringBuffer();
+    var hasToken = false;
+    String? quote;
+    for (var i = 0; i < command.length; i++) {
+      final ch = command[i];
+      if (quote == "'") {
+        if (ch == "'") {
+          quote = null;
+        } else {
+          current.write(ch);
+        }
+        continue;
+      }
+      if (quote == '"') {
+        if (ch == '"') {
+          quote = null;
+        } else if (ch == r'\' &&
+            i + 1 < command.length &&
+            (command[i + 1] == '"' || command[i + 1] == r'\')) {
+          current.write(command[++i]);
+        } else {
+          current.write(ch);
+        }
+        continue;
+      }
+      if (ch == "'" || ch == '"') {
+        quote = ch;
+        hasToken = true;
+      } else if (ch == r'\' && i + 1 < command.length) {
+        current.write(command[++i]);
+        hasToken = true;
+      } else if (ch == ' ' || ch == '\t') {
+        if (hasToken) {
+          tokens.add(current.toString());
+          current.clear();
+          hasToken = false;
+        }
+      } else {
+        current.write(ch);
+        hasToken = true;
+      }
+    }
+    if (quote != null) {
+      throw _BashError('unterminated quote in command.');
+    }
+    if (hasToken) tokens.add(current.toString());
+    return tokens;
+  }
+
+  /// Splits args into (flags, positionals). Flags are single letters from
+  /// `-abc` groups; unknown flags are an error, never silently ignored.
+  (Set<String>, List<String>) _bashArgs(
+    String name,
+    List<String> args,
+    String allowedFlags,
+  ) {
+    final flags = <String>{};
+    final positional = <String>[];
+    var noMoreFlags = false;
+    for (final arg in args) {
+      if (!noMoreFlags && arg == '--') {
+        noMoreFlags = true;
+      } else if (!noMoreFlags &&
+          arg.length > 1 &&
+          arg.startsWith('-') &&
+          !RegExp(r'^-\d+$').hasMatch(arg)) {
+        for (final flag in arg.substring(1).split('')) {
+          if (!allowedFlags.contains(flag)) {
+            throw _BashError('$name: unsupported flag -$flag.');
+          }
+          flags.add(flag);
+        }
+      } else {
+        positional.add(arg);
+      }
+    }
+    return (flags, positional);
+  }
+
+  String _bashPath(String name, List<String> positional, int index) {
+    if (index >= positional.length) {
+      throw _BashError('$name: missing path argument.');
+    }
+    return _normalizeRel(positional[index]);
+  }
+
+  Future<String> _bashReadText(
+    String workspace,
+    String name,
+    String path,
+  ) async {
+    if (_isBinaryPath(path)) {
+      throw _BashError('$name: $path is a binary file.');
+    }
+    return _wsRead(workspace, path);
+  }
+
+  /// Runs one built-in; returns (output, exitCode). Throws [_BashError]
+  /// for failures. Exit code 1 with empty output = grep found nothing.
+  Future<(String, int)> _bashRun(
+    String workspace,
+    String name,
+    List<String> args,
+  ) async {
+    switch (name) {
+      case 'pwd':
+        return ('/$workspace', 0);
+      case 'clear':
+        return ('', 0);
+      case 'help':
+      case '--help':
+        return (_bashHelp, 0);
+      case 'date':
+        return (DateTime.now().toIso8601String(), 0);
+      case 'echo':
+        final parts = [...args];
+        if (parts.isNotEmpty && parts.first == '-n') parts.removeAt(0);
+        return (parts.join(' '), 0);
+      case 'ls':
+        final (flags, positional) = _bashArgs(name, args, 'lah');
+        if (positional.length > 1) {
+          throw _BashError('ls: one path at a time.');
+        }
+        final dirPath = positional.isEmpty
+            ? ''
+            : _normalizeRel(positional.first, allowRoot: true);
+        final names = await _lsEntries(workspace, dirPath);
+        if (!flags.contains('l')) {
+          return (names.take(500).join('\n'), 0);
+        }
+        final sizes = {
+          for (final e in await _wsEntries(workspace)) e.path: e.sizeBytes,
+        };
+        final lines = names.take(500).map((entry) {
+          final isDir = entry.endsWith('/');
+          final bare = isDir ? entry.substring(0, entry.length - 1) : entry;
+          final full = dirPath.isEmpty ? bare : '$dirPath/$bare';
+          return '${isDir ? 'd' : '-'} ${isDir ? '-' : (sizes[full] ?? 0)} $entry';
+        });
+        return (lines.join('\n'), 0);
+      case 'cat':
+        final (flags, positional) = _bashArgs(name, args, 'n');
+        final path = _bashPath(name, positional, 0);
+        final lines =
+            _contentLines(await _bashReadText(workspace, name, path));
+        final shownLines = lines.take(_piMaxReadLines).toList();
+        final shown = flags.contains('n')
+            ? [
+                for (var i = 0; i < shownLines.length; i++)
+                  '${i + 1}: ${shownLines[i]}',
+              ].join('\n')
+            : shownLines.join('\n');
+        return (
+          lines.length > _piMaxReadLines
+              ? '$shown\n[truncated: ${lines.length} lines total, '
+                  'showing first $_piMaxReadLines]'
+              : shown,
+          0,
+        );
+      case 'head':
+      case 'tail':
+        var count = 10;
+        final rest = <String>[];
+        for (var i = 0; i < args.length; i++) {
+          final arg = args[i];
+          if (arg == '-n' && i + 1 < args.length) {
+            count = int.tryParse(args[++i]) ??
+                (throw _BashError('$name: -n needs a number.'));
+          } else if (RegExp(r'^-\d+$').hasMatch(arg)) {
+            count = int.parse(arg.substring(1));
+          } else if (arg.startsWith('-n') && arg.length > 2) {
+            count = int.tryParse(arg.substring(2)) ??
+                (throw _BashError('$name: -n needs a number.'));
+          } else {
+            rest.add(arg);
+          }
+        }
+        if (count < 0) throw _BashError('$name: count must not be negative.');
+        if (rest.any((a) => a.startsWith('-'))) {
+          throw _BashError('$name: unsupported flag. Use -n N.');
+        }
+        final path = _bashPath(name, rest, 0);
+        final lines =
+            _contentLines(await _bashReadText(workspace, name, path));
+        final slice = name == 'head'
+            ? lines.take(count)
+            : lines.skip((lines.length - count).clamp(0, lines.length));
+        return (slice.join('\n'), 0);
+      case 'wc':
+        final (flags, positional) = _bashArgs(name, args, 'lwc');
+        final path = _bashPath(name, positional, 0);
+        final content = await _bashReadText(workspace, name, path);
+        final counts = <String, int>{
+          'l': _contentLines(content).length,
+          'w': content.trim().isEmpty
+              ? 0
+              : content.trim().split(RegExp(r'\s+')).length,
+          'c': utf8.encode(content).length,
+        };
+        final selected =
+            flags.isEmpty ? const ['l', 'w', 'c'] : flags.toList()..sort();
+        // Keep the classic l/w/c order regardless of flag order.
+        final ordered = ['l', 'w', 'c'].where(selected.contains);
+        return ('${ordered.map((f) => counts[f]).join(' ')} $path', 0);
+      case 'find':
+        String? namePattern;
+        var caseSensitive = true;
+        final positional = <String>[];
+        for (var i = 0; i < args.length; i++) {
+          if ((args[i] == '-name' || args[i] == '-iname') &&
+              i + 1 < args.length) {
+            caseSensitive = args[i] == '-name';
+            namePattern = args[++i];
+          } else if (args[i].startsWith('-')) {
+            throw _BashError('find: unsupported option ${args[i]}. '
+                'Use: find <glob> [path] or find [path] -name <glob>.');
+          } else {
+            positional.add(args[i]);
+          }
+        }
+        final String pattern;
+        var scope = '';
+        if (namePattern != null) {
+          pattern = namePattern;
+          if (positional.isNotEmpty) {
+            scope = _normalizeRel(positional.first, allowRoot: true);
+          }
+        } else if (positional.isEmpty) {
+          throw _BashError('find: missing glob pattern, '
+              'e.g. find "**/*.kt".');
+        } else if (positional.first.contains('*') ||
+            positional.first.contains('?')) {
+          pattern = positional.first;
+          if (positional.length > 1) {
+            scope = _normalizeRel(positional[1], allowRoot: true);
+          }
+        } else {
+          // `find <dir>` lists everything under it; `find <name>` is a
+          // basename glob. Tell them apart by whether the dir exists.
+          final candidate =
+              _normalizeRel(positional.first, allowRoot: true);
+          var isDir = candidate.isEmpty;
+          if (!isDir) {
+            try {
+              await _lsEntries(workspace, candidate);
+              isDir = true;
+            } catch (_) {
+              isDir = false;
+            }
+          }
+          if (isDir) {
+            scope = candidate;
+            pattern = '**';
+          } else {
+            pattern = positional.first;
+            if (positional.length > 1) {
+              scope = _normalizeRel(positional[1], allowRoot: true);
+            }
+          }
+        }
+        final matches = await _findPaths(
+          workspace,
+          pattern,
+          scope,
+          limit: 500,
+          caseSensitive: caseSensitive,
+        );
+        return (
+          matches.map((m) => m.endsWith('/') ? m.substring(0, m.length - 1) : m).join('\n'),
+          0,
+        );
+      case 'grep':
+        final (flags, positional) = _bashArgs(name, args, 'inrRF');
+        if (positional.isEmpty) {
+          throw _BashError('grep: missing pattern.');
+        }
+        final scope = positional.length > 1
+            ? _normalizeRel(positional[1], allowRoot: true)
+            : '';
+        final result = await _grepCore(
+          workspace,
+          positional.first,
+          scope: scope,
+          limit: 100,
+          contextLines: 0,
+          literal: flags.contains('F'),
+          caseSensitive: !flags.contains('i'),
+        );
+        if (result.hits.isEmpty) return ('', 1);
+        final lines = result.hits
+            .map((h) => '${h['path']}:${h['line']}:${h['text']}')
+            .join('\n');
+        return (
+          result.note == null ? lines : '${result.note}\n$lines',
+          0,
+        );
+      case 'mkdir':
+        final (_, positional) = _bashArgs(name, args, 'p');
+        final path = _bashPath(name, positional, 0);
+        if (workspace == 'project') {
+          final base = await context.store.projectDir(context.project.id);
+          await Directory('${base.path}/$path').create(recursive: true);
+          return ('Created directory $path', 0);
+        }
+        final paths = _allPaths(await _wsEntries(workspace));
+        if (paths[path] == true) {
+          return ('Directory already exists: $path', 0);
+        }
+        if (paths[path] == false) {
+          throw _BashError('mkdir: $path exists and is a file.');
+        }
+        await _wsWrite(workspace, '$path/.gitkeep', '');
+        return (
+          'Created directory $path (kept via $path/.gitkeep; the '
+              'Playground storage API has no empty-folder create)',
+          0,
+        );
+      case 'cp':
+      case 'mv':
+        final (_, positional) = _bashArgs(name, args, 'rf');
+        final src = _bashPath(name, positional, 0);
+        if (positional.length < 2) {
+          throw _BashError('$name: missing destination path.');
+        }
+        var dst = _normalizeRel(positional[1]);
+        if (positional[1].endsWith('/')) {
+          dst = '$dst/${src.split('/').last}';
+        }
+        final content = await _bashReadText(workspace, name, src);
+        await _wsWrite(workspace, dst, content);
+        if (name == 'cp') return ('Copied $src to $dst', 0);
+        if (workspace == 'project') {
+          await context.store.deleteFile(context.project.id, src);
+          return ('Moved $src to $dst', 0);
+        }
+        return (
+          'Copied $src to $dst. The source was NOT deleted: the '
+              'Playground storage API has no delete, so remove $src '
+              'yourself if needed.',
+          0,
+        );
+      case 'rm':
+        final (_, positional) = _bashArgs(name, args, 'rf');
+        final path = _bashPath(name, positional, 0);
+        if (workspace == 'playground') {
+          throw _BashError(
+            'rm: cannot delete in the Playground workspace (the storage '
+            'API has no delete). Delete $path in your file manager, or '
+            'use workspace "project" for project files.',
+          );
+        }
+        final base = await context.store.projectDir(context.project.id);
+        if (await Directory('${base.path}/$path').exists()) {
+          throw _BashError(
+            'rm: $path is a directory; only files can be removed.',
+          );
+        }
+        await context.store.deleteFile(context.project.id, path);
+        return ('Removed $path', 0);
+      case 'cd':
+        throw _BashError(
+          'cd is not supported: each bash call starts at the workspace '
+          'root (/$workspace). Pass paths relative to the root, or set '
+          'the workspace argument.',
+        );
+      default:
+        throw _BashError(
+          '$name: not available. Lite Agent has no local shell or '
+          'runtime on the phone, so commands like gradle, npm, git, '
+          'python or flutter cannot run here. For builds/runs use '
+          'github_push + build_apk (GitHub Actions). Type "help" for '
+          'the built-in commands.',
+        );
+    }
   }
 
   // ----------------------------------------------------------- github tools

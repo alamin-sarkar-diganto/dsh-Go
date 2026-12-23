@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'agent_tools.dart';
 import 'gemini_client.dart';
 import 'lite_settings.dart';
+import 'playground_store.dart';
 import 'project_store.dart';
 
 /// Events the chat UI renders while the agent works.
@@ -57,6 +58,7 @@ class AgentSession {
     required this.store,
     required this.project,
     required this.settings,
+    this.playground,
   });
 
   final ProjectStore store;
@@ -65,6 +67,10 @@ class AgentSession {
   LiteProject project;
 
   final LiteSettings settings;
+
+  /// Playground access for context files (AGENTS.md/skills/templates);
+  /// defaults to a fresh [PlaygroundStore] on the same channel.
+  final PlaygroundStore? playground;
 
   List<Map<String, dynamic>> _contents = [];
   bool _loaded = false;
@@ -94,14 +100,14 @@ class AgentSession {
         : 'GitHub repo: ${project.githubRepo}';
     final playgroundLine = (settings?.hasPlayground ?? false)
         ? 'Playground workspace: the user picked the device folder '
-            '"${settings!.playgroundName}". For files on device storage '
-            'use the playground_* tools (playground_list, playground_read, '
-            'playground_write, playground_edit, playground_search) with '
-            'paths relative to that folder. The plain file tools only see '
-            'the current project.'
-        : 'No Playground folder is picked yet. If the user wants you to '
-            'work with files on device storage, tell them to pick a folder '
-            'in Playground first, then use the playground_* tools.';
+            '"${settings!.playgroundName}". Pi tools default to the '
+            'Playground when a folder is picked, so for Android app '
+            'code ALWAYS pass workspace: "project"; use '
+            'workspace: "playground" for device-storage files.'
+        : 'No Playground folder is picked yet. Pi tools default to the '
+            'project workspace. If the user wants you to work with '
+            'files on device storage, tell them to pick a folder in '
+            'Playground first.';
     return '''
 You are Lite Agent, an Android coding agent running on the user's phone.
 You write complete, buildable Android projects in Kotlin, push them to
@@ -111,10 +117,24 @@ local compiler: the GitHub Actions build is the only way to verify code.
 Current project: "${project.name}". $repoLine
 $playgroundLine
 
+Tools (Pi-style): read, write, edit, ls, find, grep, bash, plus
+github_push, build_apk, build_status, download_apk. read/write/edit/ls/
+find/grep take a workspace argument ("project" or "playground").
+bash is a built-in command interpreter, NOT a real shell: only pwd, ls,
+cat, echo, date, find, grep, head, tail, wc, mkdir, cp, mv, rm (project
+files only), clear, help. No pipes/redirection/chaining, and gradle/npm/
+git/python cannot run on the phone — builds/runs only via github_push +
+build_apk (GitHub Actions). Never claim a command ran locally.
+Skills listed below are progressive disclosure: read the full SKILL.md
+with read before following a skill. A project AGENTS.md, when present,
+is included below and its instructions apply.
+
 Workflow:
-1. Explore first when unsure: list_files, read_file, search_code.
-2. Write complete files with write_file (full content, never placeholders,
-   never "..." omissions). Use edit_file for small fixes.
+1. Explore first when unsure: ls, read, grep, find (workspace: "project"
+   for app code).
+2. Write complete files with write (full content, never placeholders,
+   never "..." omissions). Use edit for small fixes; old_text must be
+   unique and copied without the line numbers read adds.
 3. github_push to upload everything, then build_apk.
 4. If the build fails, read the log excerpt, fix the cause, push, rebuild.
    Repeat until the build succeeds, then download_apk and tell the user
@@ -159,7 +179,7 @@ Code rules:
 - Prefer Jetpack Compose + Material 3 for UI unless the user asks for Views.
 - Write finished, working features — no TODO stubs for requested behaviour.
 - If a file would be very large, split it into several smaller files
-  instead of one huge write_file call.
+  instead of one huge write call.
 ''';
   }
 
@@ -200,12 +220,6 @@ Code rules:
     _running = true;
     try {
       if (!_loaded) await load();
-      _contents.add({
-        'role': 'user',
-        'parts': [
-          {'text': userMessage},
-        ],
-      });
 
       final context = AgentToolContext(
         store: store,
@@ -222,10 +236,20 @@ Code rules:
       final gemini = GeminiClient(
         apiKey: settings.geminiApiKey,
         modelId: settings.modelId,
+        thinkingLevel: settings.thinkingLevel,
       );
 
+      await _maybeCompact(gemini, controller);
+      final expandedMessage = await _expandTemplate(userMessage);
+      _contents.add({
+        'role': 'user',
+        'parts': [
+          {'text': expandedMessage},
+        ],
+      });
+
       final finalText = await gemini.runToolLoop(
-        systemInstruction: systemPrompt,
+        systemInstruction: await _fullSystemPrompt(),
         contents: _contents,
         tools: AgentTools.declarations(),
         executeTool: tools.execute,
@@ -262,9 +286,316 @@ Code rules:
     }
   }
 
+  // ------------------------------------------------- context files (Pi)
+  //
+  // Pi-style context: project AGENTS.md is included in the system
+  // prompt; skills (.pi/skills/<name>/SKILL.md in either workspace) are
+  // listed by name+description only (progressive disclosure — the model
+  // reads the full SKILL.md with the read tool when it applies); prompt
+  // templates (.pi/prompts/<name>.md) are listed and expand on /name.
+
+  PlaygroundStore get _playground => playground ?? PlaygroundStore();
+
+  Future<String?> _tryReadProject(String path) async {
+    try {
+      return await store.readFile(project.id, path);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _tryReadPlayground(String path) async {
+    if (!settings.hasPlayground) return null;
+    try {
+      return await _playground.readFile(settings.playgroundTreeUri, path);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// (workspace, path) pairs for files matching [isWanted] in either
+  /// workspace, Playground first (it wins name clashes, like templates).
+  Future<List<(String, String)>> _contextFiles(
+    bool Function(String path) isWanted,
+  ) async {
+    final found = <(String, String)>[];
+    if (settings.hasPlayground) {
+      try {
+        for (final entry
+            in await _playground.listFiles(settings.playgroundTreeUri)) {
+          if (!entry.isDirectory && isWanted(entry.path)) {
+            found.add(('playground', entry.path));
+          }
+        }
+      } catch (_) {
+        // Playground unreadable: context files are best-effort.
+      }
+    }
+    try {
+      for (final entry in await store.listFiles(project.id)) {
+        if (isWanted(entry.path)) found.add(('project', entry.path));
+      }
+    } catch (_) {
+      // Same: never block a run on context discovery.
+    }
+    return found;
+  }
+
+  static bool _isSkillPath(String path) {
+    final parts = path.split('/');
+    return parts.length == 4 &&
+        parts[0] == '.pi' &&
+        parts[1] == 'skills' &&
+        parts[3] == 'SKILL.md';
+  }
+
+  static bool _isPromptPath(String path) {
+    final parts = path.split('/');
+    return parts.length == 3 &&
+        parts[0] == '.pi' &&
+        parts[1] == 'prompts' &&
+        parts[2].endsWith('.md');
+  }
+
+  /// name/description from SKILL.md YAML frontmatter (simple key: value
+  /// lines; quotes stripped). Falls back to the folder name.
+  static (String, String) _skillFrontmatter(String path, String content) {
+    var name = path.split('/')[2];
+    var description = '';
+    final lines = content.split('\n');
+    if (lines.isNotEmpty && lines.first.trim() == '---') {
+      for (var i = 1; i < lines.length && i < 40; i++) {
+        final line = lines[i];
+        if (line.trim() == '---') break;
+        final colon = line.indexOf(':');
+        if (colon <= 0) continue;
+        final key = line.substring(0, colon).trim().toLowerCase();
+        var value = line.substring(colon + 1).trim();
+        if (value.length >= 2 &&
+            ((value.startsWith('"') && value.endsWith('"')) ||
+                (value.startsWith("'") && value.endsWith("'")))) {
+          value = value.substring(1, value.length - 1);
+        }
+        if (key == 'name' && value.isNotEmpty) name = value;
+        if (key == 'description') description = value;
+      }
+    }
+    if (description.length > 300) {
+      description = '${description.substring(0, 300)}...';
+    }
+    return (name, description);
+  }
+
+  /// Base prompt + AGENTS.md + skill/template listings, rebuilt per run
+  /// so edits to those files take effect immediately.
+  Future<String> _fullSystemPrompt() async {
+    final buffer = StringBuffer(systemPrompt);
+
+    final agentsMd = await _tryReadProject('AGENTS.md');
+    if (agentsMd != null && agentsMd.trim().isNotEmpty) {
+      final capped = agentsMd.length > 8000
+          ? '${agentsMd.substring(0, 8000)}\n...(AGENTS.md truncated)'
+          : agentsMd;
+      buffer.write('\nProject instructions (AGENTS.md):\n$capped\n');
+    }
+
+    final skillFiles = await _contextFiles(_isSkillPath);
+    if (skillFiles.isNotEmpty) {
+      buffer.write(
+        '\nAvailable skills (read the full SKILL.md with the read tool '
+        'before using one; only name+description are loaded here):\n',
+      );
+      var listed = 0;
+      for (final (workspace, path) in skillFiles) {
+        if (listed >= 50) break;
+        final content = workspace == 'playground'
+            ? await _tryReadPlayground(path)
+            : await _tryReadProject(path);
+        if (content == null) continue;
+        final (name, description) = _skillFrontmatter(path, content);
+        buffer.writeln(
+          '- $name${description.isEmpty ? '' : ' — $description'} '
+          '(read $path, workspace: $workspace)',
+        );
+        listed++;
+      }
+    }
+
+    final promptFiles = await _contextFiles(_isPromptPath);
+    if (promptFiles.isNotEmpty) {
+      final names = <String>{};
+      for (final (_, path) in promptFiles) {
+        names.add(path.split('/').last.replaceAll('.md', ''));
+      }
+      buffer.write(
+        '\nPrompt templates the user can invoke as /name args: '
+        '${names.map((n) => '/$n').join(', ')} '
+        '(.pi/prompts/<name>.md, expanded before you see the message).\n',
+      );
+    }
+    return buffer.toString();
+  }
+
+  /// Expands a `/name args` prompt template (.pi/prompts/name.md,
+  /// Playground first, then project). $ARGUMENTS/$@ = all args,
+  /// $1..$9 = positional args. Unknown /name stays a normal message.
+  Future<String> _expandTemplate(String userMessage) async {
+    final match =
+        RegExp(r'^/([A-Za-z0-9_-]+)(?:\s+([\s\S]*))?$').firstMatch(
+      userMessage.trim(),
+    );
+    if (match == null) return userMessage;
+    final name = match.group(1)!;
+    final argsText = (match.group(2) ?? '').trim();
+    final template = await _tryReadPlayground('.pi/prompts/$name.md') ??
+        await _tryReadProject('.pi/prompts/$name.md');
+    if (template == null) return userMessage;
+    final positional =
+        argsText.isEmpty ? const <String>[] : argsText.split(RegExp(r'\s+'));
+    return template.replaceAllMapped(
+      RegExp(r'\$(ARGUMENTS|@|[1-9])'),
+      (m) {
+        final key = m.group(1)!;
+        if (key == 'ARGUMENTS' || key == '@') return argsText;
+        final index = int.parse(key) - 1;
+        return index < positional.length ? positional[index] : '';
+      },
+    );
+  }
+
+  // ------------------------------------------------------ compaction (Pi)
+
+  /// Pi-style auto-compaction: when history gets large (>80 turns or
+  /// ~500k chars), summarize the oldest part with one tool-less Gemini
+  /// call and keep [summary turn] + the recent turns. Best-effort: any
+  /// failure keeps the original history and the run proceeds.
+  Future<void> _maybeCompact(
+    GeminiClient gemini,
+    StreamController<AgentEvent> controller,
+  ) async {
+    final turns = _contents.length;
+    if (turns <= 12) return;
+    int approxChars;
+    try {
+      approxChars = jsonEncode(_contents).length;
+    } catch (_) {
+      approxChars = 0;
+    }
+    if (turns <= 80 && approxChars <= 500000) return;
+
+    final keep = turns > 40 ? 30 : (turns ~/ 2).clamp(6, turns - 1);
+    var cut = turns - keep;
+    // Never start the kept tail with a functionResponse whose matching
+    // functionCall was summarized away; keep that model turn too.
+    if (_isFunctionResponseTurn(_contents[cut]) && cut > 0) cut--;
+    if (cut <= 0) return;
+    final oldest = _contents.sublist(0, cut);
+    final recent = _contents.sublist(cut);
+
+    controller.add(const AgentProgressEvent('Compacting context…'));
+    try {
+      final turn = await gemini.generate(
+        systemInstruction:
+            'You compact a coding-agent conversation. Write a dense '
+            'summary the agent can continue from: user goals and '
+            'decisions, files created/changed (paths), repo/build '
+            'state, errors seen and fixes applied, open TODOs, and any '
+            'exact names/values that matter. No preamble.',
+        contents: [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': 'Summarize this conversation:\n\n${_transcript(oldest)}'},
+            ],
+          },
+        ],
+        tools: const [],
+        maxOutputTokens: 4096,
+      );
+      final summary = turn.text.trim();
+      if (summary.isEmpty) return;
+      _contents = [
+        {
+          'role': 'user',
+          'parts': [
+            {
+              'text': '[Compacted summary of the earlier conversation]\n'
+                  '$summary',
+            },
+          ],
+        },
+        ...recent,
+      ];
+      await store.saveChatHistory(project.id, _contents);
+      controller.add(AgentProgressEvent(
+        'Context compacted: $turns turns -> ${_contents.length} turns.',
+      ));
+    } catch (_) {
+      controller.add(const AgentProgressEvent(
+        'Compaction failed; continuing with the full context.',
+      ));
+    }
+  }
+
+  static bool _isFunctionResponseTurn(Map<String, dynamic> turn) {
+    final parts = turn['parts'];
+    if (parts is! List) return false;
+    return parts.any(
+      (p) => p is Map && p.containsKey('functionResponse'),
+    );
+  }
+
+  /// Plain-text transcript of [turns] for the summary call, per-part
+  /// capped so one huge tool result cannot blow up the request.
+  static String _transcript(List<Map<String, dynamic>> turns) {
+    String cap(String text, int max) =>
+        text.length <= max ? text : '${text.substring(0, max)}...(truncated)';
+    final buffer = StringBuffer();
+    for (final turn in turns) {
+      final role = turn['role'] as String? ?? 'user';
+      final parts = turn['parts'];
+      if (parts is! List) continue;
+      for (final part in parts) {
+        if (part is! Map) continue;
+        final text = part['text'];
+        if (text is String && text.trim().isNotEmpty) {
+          buffer.writeln('$role: ${cap(text.trim(), 4000)}');
+        }
+        final call = part['functionCall'];
+        if (call is Map) {
+          buffer.writeln(
+            'tool call: ${call['name']} ${cap(jsonEncode(call['args'] ?? {}), 1000)}',
+          );
+        }
+        final response = part['functionResponse'];
+        if (response is Map) {
+          buffer.writeln(
+            'tool result ${response['name']}: '
+            '${cap(jsonEncode(response['response'] ?? {}), 2000)}',
+          );
+        }
+      }
+      if (buffer.length > 150000) {
+        buffer.writeln('...(older transcript truncated)');
+        break;
+      }
+    }
+    return buffer.toString();
+  }
+
   static String _argsSummary(GeminiFunctionCall call) {
     final args = call.args;
     switch (call.name) {
+      case 'read':
+      case 'write':
+      case 'edit':
+      case 'ls':
+        return args['path'] as String? ?? '';
+      case 'find':
+      case 'grep':
+        return args['pattern'] as String? ?? '';
+      case 'bash':
+        return args['command'] as String? ?? '';
       case 'read_file':
       case 'write_file':
       case 'edit_file':
@@ -291,6 +622,26 @@ Code rules:
           : firstLine;
     }
     switch (toolName) {
+      case 'read':
+      case 'write':
+      case 'edit':
+        return result['path'] as String? ?? 'done';
+      case 'ls':
+        final entries = result['entries'];
+        return entries is List ? '${entries.length} entries' : 'done';
+      case 'find':
+        final matches = result['matches'];
+        return matches is List ? '${matches.length} matches' : 'done';
+      case 'grep':
+        final hits = result['hits'];
+        return hits is List ? '${hits.length} hits' : 'done';
+      case 'bash':
+        final output = (result['output'] as String? ?? '').trim();
+        if (output.isEmpty) return 'exit ${result['exit_code'] ?? 0}';
+        final firstLine = output.split('\n').first;
+        return firstLine.length > 160
+            ? '${firstLine.substring(0, 160)}...'
+            : firstLine;
       case 'write_file':
       case 'edit_file':
       case 'read_file':

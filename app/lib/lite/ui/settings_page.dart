@@ -99,6 +99,42 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     setState(() => _modelId.text = ref.read(liteSettingsProvider).modelId);
   }
 
+  Future<void> _openThinkingPicker() async {
+    final current = ref.read(liteSettingsProvider).thinkingLevel;
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Thinking level'),
+        children: [
+          for (final level in LiteSettings.thinkingLevels)
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(context).pop(level),
+              child: Row(
+                children: [
+                  Expanded(child: Text(_thinkingLabel(level))),
+                  if (level == current)
+                    Icon(AppIcons.done, size: 18, color: DshColors.of(context).success),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await ref.read(liteSettingsProvider.notifier).setThinkingLevel(picked);
+  }
+
+  static String _thinkingLabel(String level) => switch (level) {
+    'off' => 'Off',
+    'minimal' => 'Minimal',
+    'low' => 'Low',
+    'medium' => 'Medium',
+    'high' => 'High',
+    'xhigh' => 'Extra high',
+    'max' => 'Max',
+    _ => level,
+  };
+
   Future<void> _fetchModels() async {
     final key = _geminiKey.text.trim();
     if (key.isEmpty) {
@@ -171,6 +207,13 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 title: 'Model',
                 subtitle: settings.modelId,
                 onTap: _openModelPicker,
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.tip,
+                tint: 4,
+                title: 'Thinking',
+                subtitle: _thinkingLabel(settings.thinkingLevel),
+                onTap: _openThinkingPicker,
               ),
               LiteSettingsTile(
                 icon: AppIcons.refresh,

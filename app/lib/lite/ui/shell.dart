@@ -108,9 +108,10 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(project.name),
-        content: const Text('Clear this chat history, or delete the whole project?'),
+        content: const Text('Fork this chat into a new project, clear its history, or delete the whole project?'),
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context).pop('fork'), child: const Text('Fork chat')),
           TextButton(onPressed: () => Navigator.of(context).pop('clear'), child: const Text('Clear chat')),
           FilledButton(
             onPressed: () => Navigator.of(context).pop('delete'),
@@ -125,7 +126,16 @@ class _LiteShellState extends ConsumerState<LiteShell> {
     );
     if (action == null || !mounted) return;
     try {
-      if (action == 'clear') {
+      if (action == 'fork') {
+        final fork = await _bridge.forkProject(project);
+        if (!mounted) return;
+        setState(() {
+          _projects = [fork, ..._projects];
+          _selectedId = fork.id;
+        });
+        _scaffoldKey.currentState?.closeDrawer();
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Forked as "${fork.name}"')));
+      } else if (action == 'clear') {
         await _bridge.clearChat(project);
         if (!mounted) return;
         setState(() => _chatEpoch++);

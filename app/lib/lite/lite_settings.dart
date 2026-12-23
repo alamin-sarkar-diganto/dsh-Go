@@ -19,11 +19,31 @@ class LiteSettings {
     this.fetchedModelIds = const [],
     this.playgroundTreeUri = '',
     this.playgroundName = '',
+    this.thinkingLevel = defaultThinkingLevel,
   });
 
   /// Default Gemini model (see API_SPEC.md §1.2). User-editable in Settings
   /// so a future model deprecation is a settings change, not an app update.
   static const String defaultModelId = 'gemini-3.8-flash';
+
+  /// Pi-style thinking levels, weakest to strongest.
+  static const List<String> thinkingLevels = [
+    'off',
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ];
+
+  static const String defaultThinkingLevel = 'medium';
+
+  /// Normalizes a stored/user value to a valid thinking level.
+  static String normalizeThinkingLevel(String? value) {
+    final v = (value ?? '').trim().toLowerCase();
+    return thinkingLevels.contains(v) ? v : defaultThinkingLevel;
+  }
 
   /// Shown in the model picker until the user fetches the live list from
   /// the Gemini API with their own key.
@@ -68,6 +88,10 @@ class LiteSettings {
   /// Display name of the Playground folder, for UI / system prompt.
   final String playgroundName;
 
+  /// Thinking level: one of [thinkingLevels]. Mapped to Gemini
+  /// thinkingConfig in gemini_client.dart.
+  final String thinkingLevel;
+
   bool get hasGeminiKey => geminiApiKey.trim().isNotEmpty;
   bool get hasGithubToken => githubToken.trim().isNotEmpty;
   bool get hasPlayground => playgroundTreeUri.trim().isNotEmpty;
@@ -95,6 +119,7 @@ class LiteSettings {
     List<String>? fetchedModelIds,
     String? playgroundTreeUri,
     String? playgroundName,
+    String? thinkingLevel,
   }) {
     return LiteSettings(
       loaded: loaded ?? this.loaded,
@@ -107,6 +132,7 @@ class LiteSettings {
       fetchedModelIds: fetchedModelIds ?? this.fetchedModelIds,
       playgroundTreeUri: playgroundTreeUri ?? this.playgroundTreeUri,
       playgroundName: playgroundName ?? this.playgroundName,
+      thinkingLevel: thinkingLevel ?? this.thinkingLevel,
     );
   }
 }
@@ -128,6 +154,7 @@ class LiteSettingsStore {
   static const String _kFetchedModelIds = 'lite.fetched_model_ids';
   static const String _kPlaygroundTreeUri = 'lite.playground_tree_uri';
   static const String _kPlaygroundName = 'lite.playground_name';
+  static const String _kThinkingLevel = 'lite.thinking_level';
 
   Future<LiteSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -145,6 +172,8 @@ class LiteSettingsStore {
       fetchedModelIds: prefs.getStringList(_kFetchedModelIds) ?? const [],
       playgroundTreeUri: prefs.getString(_kPlaygroundTreeUri) ?? '',
       playgroundName: prefs.getString(_kPlaygroundName) ?? '',
+      thinkingLevel:
+          LiteSettings.normalizeThinkingLevel(prefs.getString(_kThinkingLevel)),
     );
   }
 
@@ -209,6 +238,14 @@ class LiteSettingsStore {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kPlaygroundTreeUri);
     await prefs.remove(_kPlaygroundName);
+  }
+
+  Future<void> setThinkingLevel(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _kThinkingLevel,
+      LiteSettings.normalizeThinkingLevel(value),
+    );
   }
 }
 
@@ -283,6 +320,13 @@ class LiteSettingsController extends Notifier<LiteSettings> {
   Future<void> clearPlayground() async {
     await _store.clearPlayground();
     state = state.copyWith(playgroundTreeUri: '', playgroundName: '');
+  }
+
+  Future<void> setThinkingLevel(String value) async {
+    await _store.setThinkingLevel(value);
+    state = state.copyWith(
+      thinkingLevel: LiteSettings.normalizeThinkingLevel(value),
+    );
   }
 }
 
