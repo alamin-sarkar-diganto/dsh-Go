@@ -51,7 +51,7 @@ jobs:
 
       - name: Build APK (arm64 release)
         working-directory: app
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --target-platform android-arm64 2>&1 | tee /tmp/build.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Rename + verify
         run: |
@@ -69,4 +69,6 @@ jobs:
         if: always()
         with:
           name: analyze-log
-          path: /tmp/analyze.log
+          path: |
+            /tmp/analyze.log
+            /tmp/build.log

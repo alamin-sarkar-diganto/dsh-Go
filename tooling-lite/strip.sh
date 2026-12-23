@@ -38,7 +38,8 @@ done
 rm -rf app/lib/l10n app/lib/feel
 for d in tavern companion pets forum phone plugins remote runtime desktop \
          wallpaper whale_island share_hosted links launch dev diagnostics \
-         media notify performance root state usage ui_config clipboard; do
+         media notify performance root state usage ui_config clipboard \
+         share_code workshop speech voice update secrets; do
   rm -rf "app/lib/$d"
 done
 rm -f app/lib/app.dart
