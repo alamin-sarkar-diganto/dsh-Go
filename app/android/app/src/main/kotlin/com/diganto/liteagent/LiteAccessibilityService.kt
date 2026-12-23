@@ -199,7 +199,7 @@ class LiteAccessibilityService : AccessibilityService() {
                     else -> "($desc)"
                 }
                 lines.add(
-                    "${"  ".repeat(depth)}- ${node.className?.substringAfterLast('.') ?: "node"}" +
+                    "${"  ".repeat(depth)}- ${node.className?.toString()?.substringAfterLast('.') ?: "node"}" +
                         " $label [${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}]" +
                         if (flags.isEmpty()) "" else " {$flags}"
                 )
