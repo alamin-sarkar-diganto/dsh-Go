@@ -18,7 +18,7 @@
              would then be drawn 1.2x larger (192dp) than the 160dp square the app's first frame
              uses (launch/LaunchGeometry.kt). Not drawn behind an adaptive icon (colors.xml). -->
         <item name="android:windowSplashScreenIconBackgroundColor">@color/launch_icon_ground</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_icon_none</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
@@ -36,13 +36,13 @@
         <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <style name="LaunchTheme.Night">
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_night</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <style name="LaunchTheme.Frost">
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_frost</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <style name="LaunchTheme.Ink">
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_ink</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <!-- A custom launch screen on white or black: no icon, that colour (the picture fades in over it). -->
     <style name="LaunchTheme.White">

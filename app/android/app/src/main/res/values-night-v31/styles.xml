@@ -18,7 +18,7 @@
              would then be drawn 1.2x larger (192dp) than the 160dp square the app's first frame
              uses (launch/LaunchGeometry.kt). Not drawn behind an adaptive icon (colors.xml). -->
         <item name="android:windowSplashScreenIconBackgroundColor">@color/launch_icon_ground</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/launch_icon_none</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
     </style>
     <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
