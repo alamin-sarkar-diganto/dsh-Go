@@ -5,7 +5,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-import '../../l10n/l10n.dart';
 import '../../themes/theme_contrast_guard.dart';
 import '../../themes/theme_pack.dart';
 import 'accent.dart';
@@ -77,7 +76,8 @@ class DshThemeStyle extends ThemeExtension<DshThemeStyle> {
   int get assetRevision => pack?.assetRevision ?? 0;
 
   /// The pack's own copy in the app's language.
-  String? localized(ThemeLocalizedText? text) => text?.resolve(AppLocale.current.languageCode);
+  // Lite Agent is English-only; no l10n catalog in the theme graph.
+  String? localized(ThemeLocalizedText? text) => text?.resolve('en');
 
   /// A bundled image, or null for a built-in pack (it has no folder).
   File? assetFile(String? name) {

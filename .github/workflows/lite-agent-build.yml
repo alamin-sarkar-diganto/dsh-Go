@@ -1,0 +1,72 @@
+name: Lite Agent APK
+
+on:
+  push:
+    branches: [lite-agent]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lite-agent-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: lite-agent
+          fetch-depth: 0
+
+      - name: Strip removed features (commits back once)
+        run: |
+          bash tooling-lite/strip.sh
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "Lite Agent CI"
+            git config user.email "lite-agent-ci@users.noreply.github.com"
+            git add -A
+            git commit -m "lite-agent: strip runtime/tavern/pets/remote/voice and brand assets [skip ci]"
+            git push origin HEAD:lite-agent
+          fi
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get + analyze
+        working-directory: app
+        run: |
+          flutter --version
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || true
+
+      - name: Build APK (arm64 release)
+        working-directory: app
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Rename + verify
+        run: |
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.0.apk
+          ls -lh LiteAgent-v1.0.apk
+          sha256sum LiteAgent-v1.0.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.0.apk | head -5
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LiteAgent-v1.0.apk
+          path: LiteAgent-v1.0.apk
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: analyze-log
+          path: /tmp/analyze.log

@@ -3,10 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import '../../desktop/platform.dart';
-import '../../feel/feel.dart';
-import '../common/pressable.dart';
-import '../common/ui_trace.dart';
 
 import 'motion.dart';
 import 'shapes.dart';
@@ -141,11 +137,8 @@ class GlassSurface extends StatelessWidget {
     final themeStyle = DshThemeStyle.of(context);
     final s = style ?? surfaces.glass(tier);
     final highContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
-    final reduce = !surfaces.blurEnabled || highContrast || uiTraceNoBlur;
+    final reduce = !surfaces.blurEnabled || highContrast;
     final useBlur = !reduce && (blur ?? s.blurs);
-    if (uiTraceEnabled) {
-      uiTrace('glass', 'build', {'tier': tier.name, 'blur': useBlur, 'grouped': grouped});
-    }
     final fill = useBlur
         ? Color.lerp(s.fallbackFill, s.fill, settled ?? 1)!
         : (reduce || s.blurs ? s.fallbackFill : s.fill);
@@ -164,7 +157,6 @@ class GlassSurface extends StatelessWidget {
     final finish = resolveFinish(context);
     final shape = finish.shape;
     final config = finish.filter;
-    final useBlur = config != null;
     final tappable = onTap != null || onLongPress != null;
 
     Widget content = child ?? const SizedBox.shrink();
@@ -178,11 +170,11 @@ class GlassSurface extends StatelessWidget {
         child: InkWell(
           customBorder: shape,
           // A tap felt light, a long press firmer, unless the handler feels its own way.
-          onTap: feelTap(onTap),
-          onLongPress: feelPress(onLongPress),
+          onTap: onTap,
+          onLongPress: onLongPress,
           // InkWell's own long-press buzz would come on top of it.
           enableFeedback: onLongPress == null,
-          child: useBlur ? Pressable(behavior: HitTestBehavior.translucent, child: content) : content,
+          child: content,
         ),
       );
     }
@@ -206,9 +198,6 @@ class GlassSurface extends StatelessWidget {
     if (finish.shadow case final painter?) {
       content = CustomPaint(painter: painter, child: content);
     }
-    if (tappable && !useBlur) {
-      content = Pressable(behavior: HitTestBehavior.translucent, child: content);
-    }
     return content;
   }
 
@@ -227,7 +216,8 @@ class GlassSurface extends StatelessWidget {
   /// keeping frosted glass crisp while cutting wide-kernel GPU bandwidth.
   static const double desktopSkiaMaxBlurSigma = 10.0;
 
-  static bool get _useDesktopSkiaFilter => isDesktop && !ui.ImageFilter.isShaderFilterSupported;
+  // Lite Agent is Android-only: the shader filter path always applies.
+  static bool get _useDesktopSkiaFilter => false;
 
   static final _filters = <(double, double, bool), ImageFilterConfig>{};
 
@@ -502,8 +492,7 @@ class _SlidingGlassState extends State<SlidingGlass> with SingleTickerProviderSt
   bool _instant(BuildContext context) =>
       AppMotion.reduced(context) ||
       !DshSurfaces.of(context).blurEnabled ||
-      (MediaQuery.maybeHighContrastOf(context) ?? false) ||
-      uiTraceNoBlur;
+      (MediaQuery.maybeHighContrastOf(context) ?? false);
 
   @override
   void initState() {

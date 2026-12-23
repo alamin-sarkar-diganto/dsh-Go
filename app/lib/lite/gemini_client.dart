@@ -1,0 +1,306 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+/// Gemini (AI Studio / Generative Language API) client with function calling.
+/// Non-streaming `generateContent`, per API_SPEC.md §1.
+class GeminiException implements Exception {
+  GeminiException(this.message, {this.statusCode});
+  final String message;
+  final int? statusCode;
+  @override
+  String toString() => message;
+}
+
+/// One function call the model asked for.
+class GeminiFunctionCall {
+  const GeminiFunctionCall({this.id, required this.name, required this.args});
+
+  /// Present on Gemini 3-series; must be echoed in the functionResponse.
+  final String? id;
+  final String name;
+  final Map<String, dynamic> args;
+}
+
+/// One model turn.
+class GeminiTurn {
+  const GeminiTurn({
+    required this.content,
+    required this.text,
+    required this.functionCalls,
+    required this.finishReason,
+  });
+
+  /// The model's `content` object EXACTLY as received. Append this verbatim
+  /// to history — it carries `thoughtSignature`, which Gemini 3 validates
+  /// strictly on the next turn (API_SPEC.md §1.4).
+  final Map<String, dynamic> content;
+
+  /// Concatenated text parts (may be empty on a pure tool-call turn).
+  final String text;
+
+  final List<GeminiFunctionCall> functionCalls;
+
+  /// STOP / MAX_TOKENS / SAFETY / ... (null if absent).
+  final String? finishReason;
+}
+
+/// Executes one tool call, returns the JSON object sent back as the
+/// functionResponse `response` (must be an object, e.g. `{"ok": true}`).
+typedef GeminiToolExecutor = Future<Map<String, dynamic>> Function(
+  GeminiFunctionCall call,
+);
+
+class GeminiClient {
+  GeminiClient({
+    required this.apiKey,
+    required this.modelId,
+    http.Client? httpClient,
+  }) : _http = httpClient ?? http.Client();
+
+  final String apiKey;
+  final String modelId;
+  final http.Client _http;
+
+  static const String _base = 'https://generativelanguage.googleapis.com/v1beta';
+  static const Duration _timeout = Duration(seconds: 120);
+
+  Map<String, String> get _headers => {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      };
+
+  /// Validates the API key and returns the model ids it can use
+  /// (without the `models/` prefix). Throws [GeminiException] with a
+  /// user-readable message on a bad key.
+  Future<List<String>> listModels() async {
+    final http.Response res;
+    try {
+      res = await _http
+          .get(Uri.parse('$_base/models'), headers: _headers)
+          .timeout(_timeout);
+    } on TimeoutException {
+      throw GeminiException('Gemini request timed out. Check your connection.');
+    } on http.ClientException catch (e) {
+      throw GeminiException('Network error talking to Gemini: ${e.message}');
+    }
+    if (res.statusCode != 200) {
+      throw GeminiException(_errorMessage(res), statusCode: res.statusCode);
+    }
+    final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+    final models = decoded['models'];
+    if (models is! List) return [];
+    return models
+        .whereType<Map<String, dynamic>>()
+        .map((m) => (m['name'] as String? ?? '').replaceFirst('models/', ''))
+        .where((name) => name.isNotEmpty)
+        .toList();
+  }
+
+  /// One `generateContent` turn. [contents] is the full history
+  /// (`[{role, parts}, ...]`), [tools] the functionDeclarations list.
+  /// Retries 429/500/503 with backoff; never retries 400/401/403/404.
+  Future<GeminiTurn> generate({
+    required String systemInstruction,
+    required List<Map<String, dynamic>> contents,
+    required List<Map<String, dynamic>> tools,
+  }) async {
+    final uri = Uri.parse('$_base/models/$modelId:generateContent');
+    final body = jsonEncode({
+      'systemInstruction': {
+        'parts': [
+          {'text': systemInstruction},
+        ],
+      },
+      'contents': contents,
+      'tools': [
+        {'functionDeclarations': tools},
+      ],
+      'toolConfig': {
+        'functionCallingConfig': {'mode': 'AUTO'},
+      },
+      'generationConfig': {'maxOutputTokens': 65536},
+    });
+
+    const backoffs = [Duration(seconds: 2), Duration(seconds: 5), Duration(seconds: 15)];
+    for (var attempt = 0;; attempt++) {
+      final http.Response res;
+      try {
+        res = await _http
+            .post(uri, headers: _headers, body: body)
+            .timeout(_timeout);
+      } on TimeoutException {
+        throw GeminiException(
+          'Gemini request timed out after 120s. Try again.',
+        );
+      } on http.ClientException catch (e) {
+        throw GeminiException('Network error talking to Gemini: ${e.message}');
+      }
+
+      if (res.statusCode == 200) return _parseTurn(res.body);
+
+      final retryable =
+          res.statusCode == 429 || res.statusCode == 500 || res.statusCode == 503;
+      if (retryable && attempt < backoffs.length) {
+        await Future<void>.delayed(backoffs[attempt]);
+        continue;
+      }
+      throw GeminiException(_errorMessage(res), statusCode: res.statusCode);
+    }
+  }
+
+  GeminiTurn _parseTurn(String responseBody) {
+    final decoded = jsonDecode(responseBody) as Map<String, dynamic>;
+
+    final feedback = decoded['promptFeedback'];
+    if (feedback is Map<String, dynamic> && feedback['blockReason'] != null) {
+      throw GeminiException(
+        'Gemini blocked this prompt (${feedback['blockReason']}). '
+        'Rephrase and try again.',
+      );
+    }
+
+    final candidates = decoded['candidates'];
+    if (candidates is! List || candidates.isEmpty) {
+      throw GeminiException('Gemini returned no answer. Try again.');
+    }
+    final candidate = candidates.first as Map<String, dynamic>;
+    final finishReason = candidate['finishReason'] as String?;
+    final content = candidate['content'];
+    if (content is! Map<String, dynamic>) {
+      throw GeminiException(
+        'Gemini returned an empty answer'
+        '${finishReason == null ? '' : ' (finishReason: $finishReason)'}. '
+        'Try again.',
+      );
+    }
+
+    final textParts = <String>[];
+    final calls = <GeminiFunctionCall>[];
+    final parts = content['parts'];
+    if (parts is List) {
+      for (final part in parts.whereType<Map<String, dynamic>>()) {
+        final text = part['text'];
+        if (text is String) textParts.add(text);
+        final call = part['functionCall'];
+        if (call is Map<String, dynamic>) {
+          final args = call['args'];
+          calls.add(GeminiFunctionCall(
+            id: call['id'] as String?,
+            name: call['name'] as String? ?? '',
+            args: args is Map<String, dynamic>
+                ? args
+                : Map<String, dynamic>.from(args as Map? ?? const {}),
+          ));
+        }
+      }
+    }
+
+    return GeminiTurn(
+      content: content,
+      text: textParts.join(),
+      functionCalls: calls,
+      finishReason: finishReason,
+    );
+  }
+
+  String _errorMessage(http.Response res) {
+    var detail = '';
+    try {
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      final error = decoded['error'];
+      if (error is Map<String, dynamic>) {
+        detail = error['message'] as String? ?? '';
+      }
+    } on FormatException {
+      detail = res.body;
+    }
+    final suffix = detail.isEmpty ? '' : ' ($detail)';
+    switch (res.statusCode) {
+      case 400:
+        return 'Gemini rejected the request$suffix';
+      case 401:
+      case 403:
+        return 'Gemini API key is invalid or restricted. '
+            'Check the key in Settings.$suffix';
+      case 404:
+        return 'Gemini model "$modelId" was not found (it may have been '
+            'retired). Change the model in Settings.$suffix';
+      case 429:
+        return 'Gemini rate limit / quota reached. Wait a bit and try again, '
+            'or check your AI Studio quota.$suffix';
+      default:
+        return 'Gemini error ${res.statusCode}.$suffix';
+    }
+  }
+
+  /// Full tool loop: sends [contents], executes any function calls via
+  /// [executeTool], feeds results back, repeats until the model answers
+  /// with text only. Mutates [contents] in place (verbatim model turns +
+  /// functionResponse turns), so the caller can persist it as history.
+  /// Returns the final assistant text.
+  Future<String> runToolLoop({
+    required String systemInstruction,
+    required List<Map<String, dynamic>> contents,
+    required List<Map<String, dynamic>> tools,
+    required GeminiToolExecutor executeTool,
+    int maxIterations = 40,
+    void Function(String text)? onAssistantText,
+    void Function(GeminiFunctionCall call)? onToolCall,
+    void Function(GeminiFunctionCall call, Map<String, dynamic> result)?
+        onToolResult,
+  }) async {
+    for (var iteration = 0; iteration < maxIterations; iteration++) {
+      final turn = await generate(
+        systemInstruction: systemInstruction,
+        contents: contents,
+        tools: tools,
+      );
+      // Verbatim append: preserves thoughtSignature (API_SPEC.md §1.4).
+      contents.add(turn.content);
+
+      if (turn.text.trim().isNotEmpty) onAssistantText?.call(turn.text);
+
+      if (turn.functionCalls.isEmpty) {
+        if (turn.finishReason == 'SAFETY' || turn.finishReason == 'RECITATION') {
+          throw GeminiException(
+            'Gemini stopped this answer (${turn.finishReason}). '
+            'Rephrase and try again.',
+          );
+        }
+        return turn.text;
+      }
+
+      final responseParts = <Map<String, dynamic>>[];
+      for (final call in turn.functionCalls) {
+        final Map<String, dynamic> result;
+        if (turn.finishReason == 'MAX_TOKENS') {
+          // Truncated call: args may be partial — never execute them.
+          result = {
+            'ok': false,
+            'error': 'Your previous response hit the output token limit and '
+                'this tool call was truncated, so it was not executed. '
+                'Write smaller files, or split large files into parts.',
+          };
+        } else {
+          onToolCall?.call(call);
+          result = await executeTool(call);
+          onToolResult?.call(call, result);
+        }
+        responseParts.add({
+          'functionResponse': {
+            if (call.id != null) 'id': call.id,
+            'name': call.name,
+            'response': result,
+          },
+        });
+      }
+      contents.add({'role': 'user', 'parts': responseParts});
+    }
+    throw GeminiException(
+      'Stopped after $maxIterations tool turns without a final answer. '
+      'Send a message to continue.',
+    );
+  }
+}

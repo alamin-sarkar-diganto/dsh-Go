@@ -6,7 +6,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../l10n/l10n.dart';
 import 'theme_contrast_guard.dart';
 import 'theme_pack.dart';
 import 'oklch.dart';
@@ -67,16 +66,18 @@ class AppAccent {
   /// 设置页展示名。
   final String? _label;
 
+  // Lite Agent ships English only, so preset names are plain strings here
+  // instead of l10n lookups (keeps the theme graph free of the l10n catalogs).
   String get label =>
       _label ??
       switch (id) {
-        'mist' => appL10n.phoneAccentMist,
-        'daiqing' => appL10n.phoneAccentDaiqing,
-        'dusk' => appL10n.phoneAccentDusk,
-        'turquoise' => appL10n.phoneAccentTurquoise,
-        'amber' => appL10n.phoneAccentAmber,
-        'graphite' => appL10n.phoneAccentGraphite,
-        _ => appL10n.phoneAccentCustom,
+        'mist' => 'Mist',
+        'daiqing' => 'Daiqing',
+        'dusk' => 'Dusk',
+        'turquoise' => 'Turquoise',
+        'amber' => 'Amber',
+        'graphite' => 'Graphite',
+        _ => 'Custom',
       };
 
   /// 浅色主色(色板上显示的颜色)。白字 ≥ 4.5。
@@ -276,7 +277,7 @@ class AppAccent {
   /// 由 [ThemePack] 构造配色:支持细粒度主色、气泡色、光晕与中性色相覆盖。
   factory AppAccent.fromThemePack(ThemePack pack, {String? label}) {
     final safePack = sanitizeThemePackContrast(pack);
-    final displayLabel = label ?? safePack.displayName(AppLocale.current.languageCode);
+    final displayLabel = label ?? safePack.displayName('en');
     // Keyed on the seeds, not the id: a pack that extends or forks Paper & Ink keeps its hand-tuned tones.
     if (safePack.palette.seed == ThemePack.paper.palette.seed &&
         safePack.palette.seedDark == ThemePack.paper.palette.seedDark) {
