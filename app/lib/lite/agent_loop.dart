@@ -247,6 +247,7 @@ Code rules:
           }
         },
         mode: mode,
+        attachments: attachments,
       );
       final tools = AgentTools(context);
       final gemini = GeminiClient(
@@ -426,7 +427,11 @@ Code rules:
         'from the app), plugin_list/plugin_install, phone_control '
         '(Shizuku shell primary, Accessibility fallback; sensitive '
         'actions ask first; never bypass lock/secure/banking), '
-        'zip_export, undo_last_change. Attached images are visible to '
+        'zip_export, zip_list, zip_extract (attached or workspace zip; '
+        'unsafe entries skipped; overwrite asks), undo_last_change. '
+        'When the user attaches a .zip and asks to extract/open it, '
+        'call zip_list then zip_extract with the attachment name. '
+        'Attached images are visible to '
         'you; when the user gives a reference image, match it.\n');
     final custom = settings.stringExtra('systemPrompt').trim();
     if (custom.isNotEmpty) buffer.write('\nUser system prompt:\n$custom\n');

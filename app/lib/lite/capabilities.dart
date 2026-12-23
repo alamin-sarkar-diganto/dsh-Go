@@ -380,6 +380,16 @@ class NativeLite {
     return r.whereType<Map>().map(Map<String, dynamic>.from).toList();
   }
 
+  /// Copies a picked SAF uri into cache (attached zip extraction).
+  /// Returns the cache file path. Cap matches the zip decode limit.
+  static Future<String?> copyUriToCache(String uri, String name) {
+    return _call<String>('copyUriToCache', {
+      'uri': uri,
+      'name': name,
+      'maxBytes': 256 * 1024 * 1024,
+    });
+  }
+
   static Future<bool> shareFile(String pathOrUri, String mime) async =>
       await _call<bool>('shareFile', {'target': pathOrUri, 'mime': mime}) ??
       false;

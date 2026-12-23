@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 
 /// One file or folder inside the Playground tree, path relative to the
@@ -74,6 +76,32 @@ class PlaygroundStore {
       'treeUri': treeUri,
       'path': _cleanPath(path),
       'content': content,
+    });
+  }
+
+  /// Reads raw bytes (zip files, images). Native side caps at 256 MB.
+  Future<Uint8List> readFileBytes(String treeUri, String path) async {
+    final result = await _invoke<Uint8List>('readBytes', {
+      'treeUri': treeUri,
+      'path': _cleanPath(path),
+    });
+    if (result == null) {
+      throw PlaygroundException('Could not read file: $path');
+    }
+    return result;
+  }
+
+  /// Creates or overwrites a file with raw bytes (zip extraction),
+  /// creating parent folders.
+  Future<void> writeFileBytes(
+    String treeUri,
+    String path,
+    List<int> bytes,
+  ) async {
+    await _invoke<bool>('writeBytes', {
+      'treeUri': treeUri,
+      'path': _cleanPath(path),
+      'bytes': Uint8List.fromList(bytes),
     });
   }
 

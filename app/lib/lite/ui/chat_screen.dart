@@ -253,7 +253,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     final attachmentNote = attachments.isEmpty
         ? ''
         : '\n\n[Attachments: ${attachments.map((f) => '${f['name'] ?? 'file'} (${f['mime'] ?? 'unknown'}, ${f['size'] ?? '?'} bytes)').join(', ')}. '
-              'Images are reference images — look at them and match what they show.]';
+              'Images are reference images — look at them and match what they show. '
+              'Zip attachments can be opened with zip_list / zip_extract '
+              'using the attachment name.]';
     final message = '$text$attachmentNote';
     if (!widget.settings.hasGeminiKey) {
       setState(() {
@@ -1102,6 +1104,7 @@ class _ToolRowState extends State<_ToolRow> {
     'build_apk' => (AppIcons.working, ToolTone.terminal),
     'build_status' => (AppIcons.timeline, ToolTone.plan),
     'download_apk' => (AppIcons.download, ToolTone.web),
+    'zip_list' || 'zip_extract' || 'zip_export' => (AppIcons.archive, ToolTone.read),
     _ => (AppIcons.tool, ToolTone.neutral),
   };
 

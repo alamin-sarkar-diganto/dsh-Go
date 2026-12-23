@@ -110,6 +110,19 @@ class NativeLiteHandler(private val activity: Activity) {
                 openSettings(call.argument<String>("which") ?: "")
             )
             "pickFiles" -> pickFiles(call, result)
+            "copyUriToCache" -> {
+                val uri = call.argument<String>("uri") ?: ""
+                val name = call.argument<String>("name") ?: "file.zip"
+                val maxBytes = call.argument<Number>("maxBytes")?.toLong()
+                    ?: (256L * 1024 * 1024)
+                if (uri.isBlank()) {
+                    result.error("bad_args", "URI missing", null)
+                } else {
+                    runIo(result, "copy_failed") {
+                        copyUriToCache(Uri.parse(uri), name, maxBytes)
+                    }
+                }
+            }
             "shareFile" -> result.success(
                 shareFile(
                     call.argument<String>("target") ?: "",
@@ -418,6 +431,37 @@ class NativeLiteHandler(private val activity: Activity) {
                 "Size unknown and over the copy limit check; kept as uri only."
         }
         return entry
+    }
+
+    /** Copies a SAF uri into cache so Dart can read it as a file
+     *  (attached zip extraction). Hard cap: zip decode is in-memory. */
+    private fun copyUriToCache(uri: Uri, name: String, maxBytes: Long): String {
+        val dir = File(activity.cacheDir, "attachments").apply { mkdirs() }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifEmpty { "file.zip" }
+        val target = File(dir, "${System.currentTimeMillis()}_$safeName")
+        val input = activity.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Could not open picked file")
+        var total = 0L
+        input.use { stream ->
+            FileOutputStream(target).use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        target.delete()
+                        throw IllegalStateException(
+                            "File is over the ${maxBytes / (1024 * 1024)} MB " +
+                                "zip extraction limit."
+                        )
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        return target.absolutePath
     }
 
     private fun shareFile(target: String, mime: String): Boolean {

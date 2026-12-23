@@ -10,6 +10,7 @@ import 'github_client.dart';
 import 'lite_settings.dart';
 import 'playground_store.dart';
 import 'project_store.dart';
+import 'zip_tools.dart';
 
 /// One workspace entry (project file or Playground file/folder).
 class _WsEntry {
@@ -47,7 +48,12 @@ class AgentToolContext {
     this.approvalCallback,
     this.onProgress,
     this.mode,
+    this.attachments = const [],
   }) : playground = playground ?? PlaygroundStore();
+
+  /// Files the user attached to this message ({name, uri, path, mime,
+  /// size}); zip_list/zip_extract can open an attached zip by name.
+  final List<Map<String, dynamic>> attachments;
 
   /// 'project' or 'playground': chats are fully separate, tools are
   /// locked to that workspace. Null = legacy mixed behaviour.
@@ -409,6 +415,41 @@ class AgentTools {
         [],
       ),
       tool(
+        'zip_list',
+        'List entries inside a zip file (path, size, count) without '
+            'extracting. The zip can be in the workspace (path) or '
+            'attached to the user message (attachment name). Password '
+            'zips are not supported.',
+        {
+          'path': str('Workspace-relative path of the .zip file'),
+          'attachment': str('Name of an attached zip file instead of path'),
+          'workspace': workspace(),
+        },
+        [],
+      ),
+      tool(
+        'zip_extract',
+        'Extract a zip file into the current workspace (Project or '
+            'Playground, matching this chat). Nested folders and binary '
+            'files are kept. Unsafe entries (../, absolute, symlink) are '
+            'skipped and reported, never written outside. Existing files '
+            'are skipped unless overwrite=true; extraction asks first in '
+            'ask mode. Limits: zip 256 MB, 5000 entries, 512 MB '
+            'uncompressed. Password zips are not supported. The zip can '
+            'be in the workspace (path) or attached (attachment name).',
+        {
+          'path': str('Workspace-relative path of the .zip file'),
+          'attachment': str('Name of an attached zip file instead of path'),
+          'dest': str('Folder inside the workspace to extract into '
+              '(default: workspace root)'),
+          'overwrite': boolean('Replace existing files (default false: skip)'),
+          'strip_common_root': boolean('Drop the single top folder when '
+              'every file is inside it (default false)'),
+          'workspace': workspace(),
+        },
+        [],
+      ),
+      tool(
         'undo_last_change',
         'Undo the last write/edit the agent made (restores previous content).',
         {},
@@ -490,6 +531,11 @@ class AgentTools {
           return await _phoneControl(call);
         case 'zip_export':
           return await _zipExport(call.args);
+        case 'zip_list':
+          return await _zipList(call.args);
+        case 'zip_extract':
+          if (!await _approved(call)) return _declined(call.name);
+          return await _zipExtract(call.args);
         case 'undo_last_change':
           return await _undoLast();
         default:
@@ -2187,6 +2233,154 @@ class AgentTools {
     final name = '${ProjectStore.slugify(context.project.name)}-$workspace.zip';
     final saved = await NativeLite.saveToDownloads(name, zip, 'application/zip');
     return {'ok': true, 'files': count, 'zip': name, 'saved': saved};
+  }
+
+  /// Zip bytes from an attachment (by name, or the only attached zip)
+  /// or from a workspace file.
+  Future<(List<int>, String)> _zipBytes(
+      Map<String, dynamic> args, String workspace) async {
+    final attachmentName = (args['attachment'] as String?)?.trim() ?? '';
+    final path = (args['path'] as String?)?.trim() ?? '';
+    if (attachmentName.isNotEmpty || path.isEmpty) {
+      final zips = context.attachments.where((a) {
+        final name = '${a['name'] ?? ''}'.toLowerCase();
+        final mime = '${a['mime'] ?? ''}'.toLowerCase();
+        return name.endsWith('.zip') || mime.contains('zip');
+      }).toList();
+      Map<String, dynamic>? match;
+      for (final a in zips) {
+        if ('${a['name'] ?? ''}' == attachmentName) match = a;
+      }
+      match ??= zips.length == 1 ? zips.first : null;
+      if (match == null) {
+        throw ProjectStoreException(
+          zips.isEmpty
+              ? 'No zip attached to this message. Ask the user to attach '
+                  'the .zip file, or pass path for a workspace zip.'
+              : 'Attached zips: ${zips.map((a) => a['name']).join(', ')}. '
+                  'Pass attachment with the exact name.',
+        );
+      }
+      final localPath = match['path'] as String?;
+      if (localPath != null && localPath.isNotEmpty) {
+        final file = File(localPath);
+        if (await file.exists()) {
+          return (await file.readAsBytes(), '${match['name']}');
+        }
+      }
+      final uri = match['uri'] as String?;
+      if (uri != null && uri.isNotEmpty) {
+        final copied =
+            await NativeLite.copyUriToCache(uri, '${match['name'] ?? 'file.zip'}');
+        if (copied != null) {
+          return (await File(copied).readAsBytes(), '${match['name']}');
+        }
+      }
+      throw ProjectStoreException(
+          'Attached zip ${match['name']} could not be opened.');
+    }
+    final clean = _normalizeRel(path);
+    final bytes = workspace == 'playground'
+        ? await context.playground.readFileBytes(_playgroundUri(), clean)
+        : await context.store.readFileBytes(context.project.id, clean);
+    return (bytes, clean);
+  }
+
+  Future<Map<String, dynamic>> _zipList(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final (bytes, source) = await _zipBytes(args, workspace);
+    final entries = decodeZip(bytes, withContent: false);
+    var total = 0;
+    for (final e in entries) {
+      if (!e.isDirectory) total += e.sizeBytes;
+    }
+    return {
+      'ok': true,
+      'source': source,
+      'count': entries.length,
+      'total_uncompressed_bytes': total,
+      'entries': entries
+          .take(500)
+          .map((e) => {
+                'path': e.path,
+                'size_bytes': e.sizeBytes,
+                'is_directory': e.isDirectory,
+                if (e.unsafe) 'unsafe': true,
+              })
+          .toList(),
+      if (entries.length > 500)
+        'note': 'Showing first 500 of ${entries.length} entries.',
+    };
+  }
+
+  Future<Map<String, dynamic>> _zipExtract(Map<String, dynamic> args) async {
+    final workspace = _workspaceOf(args);
+    final (bytes, source) = await _zipBytes(args, workspace);
+    final entries = decodeZip(bytes);
+    final overwrite = args['overwrite'] == true;
+    final stripRoot = args['strip_common_root'] == true
+        ? commonRootFolder(entries)
+        : null;
+    final destRaw = (args['dest'] as String?)?.trim() ?? '';
+    final dest = destRaw.isEmpty
+        ? ''
+        : _normalizeRel(destRaw, allowRoot: true);
+    final existing = {
+      for (final e in await _wsEntries(workspace))
+        if (!e.isDirectory) e.path,
+    };
+    var extracted = 0;
+    var overwritten = 0;
+    final skipped = <String>[];
+    final unsafe = <String>[];
+    for (final entry in entries) {
+      if (entry.unsafe) {
+        unsafe.add(entry.path);
+        continue;
+      }
+      if (entry.isDirectory) continue;
+      var rel = entry.path;
+      if (stripRoot != null && rel.startsWith('$stripRoot/')) {
+        rel = rel.substring(stripRoot.length + 1);
+      }
+      final target = dest.isEmpty ? rel : '$dest/$rel';
+      if (existing.contains(target) && !overwrite) {
+        skipped.add(target);
+        continue;
+      }
+      if (workspace == 'playground') {
+        await context.playground
+            .writeFileBytes(_playgroundUri(), target, entry.bytes!);
+      } else {
+        await context.store
+            .writeFileBytes(context.project.id, target, entry.bytes!);
+      }
+      if (existing.contains(target)) {
+        overwritten++;
+      } else {
+        extracted++;
+      }
+      existing.add(target);
+      if ((extracted + overwritten) % 100 == 0) {
+        context.onProgress
+            ?.call('Extracting… ${extracted + overwritten} files');
+      }
+    }
+    return {
+      'ok': true,
+      'source': source,
+      'workspace': workspace,
+      'dest': dest.isEmpty ? '(root)' : dest,
+      'extracted': extracted,
+      'overwritten': overwritten,
+      'skipped_existing': skipped.length,
+      if (skipped.isNotEmpty) 'skipped_sample': skipped.take(20).toList(),
+      'skipped_unsafe': unsafe.length,
+      if (unsafe.isNotEmpty) 'unsafe_sample': unsafe.take(20).toList(),
+      if (!overwrite && skipped.isNotEmpty)
+        'note': 'Existing files were skipped. Re-run with overwrite=true '
+            'to replace them.',
+    };
   }
 
   Future<Map<String, dynamic>> _undoLast() async {

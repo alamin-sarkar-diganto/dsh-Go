@@ -64,7 +64,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pickFolder" -> pickFolder(result)
-                    "list", "read", "write" -> {
+                    "list", "read", "write", "readBytes", "writeBytes" -> {
                         val treeUri = call.argument<String>("treeUri")
                         if (treeUri.isNullOrEmpty()) {
                             result.error("bad_args", "Playground folder URI missing", null)
@@ -73,12 +73,18 @@ class MainActivity : FlutterActivity() {
                         val uri = Uri.parse(treeUri)
                         val path = call.argument<String>("path") ?: ""
                         val content = call.argument<String>("content") ?: ""
+                        val bytes = call.argument<ByteArray>("bytes")
                         // ContentResolver walks can be slow; keep them off
                         // the platform thread, answer back on it.
                         runIo(result) {
                             when (call.method) {
                                 "list" -> listTree(uri)
                                 "read" -> readPlaygroundFile(uri, path)
+                                "readBytes" -> readPlaygroundBytes(uri, path)
+                                "writeBytes" -> writePlaygroundBytes(
+                                    uri, path,
+                                    bytes ?: throw IllegalStateException("Bytes missing")
+                                )
                                 else -> writePlaygroundFile(uri, path, content)
                             }
                         }
@@ -296,7 +302,41 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun writePlaygroundFile(treeUri: Uri, path: String, content: String): Boolean {
+    private fun writePlaygroundFile(treeUri: Uri, path: String, content: String): Boolean =
+        writePlaygroundBytes(treeUri, path, content.toByteArray(Charsets.UTF_8))
+
+    private fun readPlaygroundBytes(treeUri: Uri, path: String): ByteArray {
+        val file = resolve(treeUri, pathSegments(path))
+            ?: throw IllegalStateException("File not found in Playground: $path")
+        if (file.isDirectory) {
+            throw IllegalStateException("Path is a folder, not a file: $path")
+        }
+        if (file.size > MAX_BYTES) {
+            throw IllegalStateException(
+                "File is too large (${file.size} bytes, limit $MAX_BYTES): $path"
+            )
+        }
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, file.id)
+        val input = contentResolver.openInputStream(docUri)
+            ?: throw IllegalStateException("Could not open file: $path")
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > MAX_BYTES) {
+                    throw IllegalStateException(
+                        "File is too large (limit $MAX_BYTES bytes): $path"
+                    )
+                }
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun writePlaygroundBytes(treeUri: Uri, path: String, bytes: ByteArray): Boolean {
         val segments = pathSegments(path)
         var parentId = DocumentsContract.getTreeDocumentId(treeUri)
         for (dirName in segments.dropLast(1)) {
@@ -336,7 +376,7 @@ class MainActivity : FlutterActivity() {
         }
         val output = contentResolver.openOutputStream(docUri, "wt")
             ?: throw IllegalStateException("Could not open file for writing: $path")
-        output.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+        output.use { it.write(bytes) }
         return true
     }
 
@@ -344,6 +384,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_PICK_FOLDER = 4711
         private const val MAX_ENTRIES = 500
         private const val MAX_READ_BYTES = 2 * 1024 * 1024
+        private const val MAX_BYTES = 256 * 1024 * 1024
         private val SKIP_DIRS = setOf(".git", "build", "node_modules")
     }
 }

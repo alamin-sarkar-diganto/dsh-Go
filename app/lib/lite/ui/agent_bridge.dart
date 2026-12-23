@@ -8,7 +8,9 @@ import '../gemini_client.dart';
 import '../github_client.dart';
 import '../lite_settings.dart';
 import '../playground_store.dart';
+import '../capabilities.dart' show NativeLite;
 import '../project_store.dart';
+import '../zip_tools.dart';
 import 'lite_widgets.dart' show LiteStatusTone;
 
 export '../gemini_client.dart' show GeminiModelInfo;
@@ -464,6 +466,97 @@ class LiteAgentBridge {
   /// Reads a UTF-8 text file from the Playground folder.
   Future<String> readPlaygroundFile(LiteSettings settings, String path) =>
       playground.readFile(_playgroundUri(settings), path);
+
+  /// Imports a picked zip into a project or the Playground folder.
+  /// Exactly one of [project] / [toPlayground] decides the destination;
+  /// [newProjectName] creates a fresh project first. Unsafe entries are
+  /// skipped, existing files skipped unless [overwrite]. Returns a
+  /// human-readable result line; throws readable errors.
+  Future<({String message, LiteProject? project})> importZip({
+    required Map<String, dynamic> picked,
+    required LiteSettings settings,
+    LiteProject? project,
+    String? newProjectName,
+    bool toPlayground = false,
+    bool overwrite = false,
+    void Function(String message)? onProgress,
+  }) async {
+    final name = '${picked['name'] ?? 'file.zip'}';
+    List<int> bytes;
+    final localPath = picked['path'] as String?;
+    if (localPath != null && localPath.isNotEmpty &&
+        await File(localPath).exists()) {
+      bytes = await File(localPath).readAsBytes();
+    } else {
+      final uri = picked['uri'] as String?;
+      if (uri == null || uri.isEmpty) {
+        throw StateError('Picked zip could not be opened.');
+      }
+      final copied = await NativeLite.copyUriToCache(uri, name);
+      if (copied == null) throw StateError('Picked zip could not be opened.');
+      bytes = await File(copied).readAsBytes();
+    }
+    onProgress?.call('Reading $name…');
+    final entries = decodeZip(bytes);
+    final stripRoot = commonRootFolder(entries);
+    LiteProject? target = project;
+    if (newProjectName != null && newProjectName.trim().isNotEmpty) {
+      target = await store.createProject(newProjectName.trim());
+    }
+    if (!toPlayground && target == null) {
+      throw StateError('No project selected for zip import.');
+    }
+    final existing = <String>{};
+    if (toPlayground) {
+      for (final e in await listPlaygroundFiles(settings)) {
+        if (!e.isDirectory) existing.add(e.path);
+      }
+    } else {
+      for (final f in await store.listFiles(target!.id)) {
+        existing.add(f.path);
+      }
+    }
+    var extracted = 0, overwritten = 0, skipped = 0, unsafe = 0;
+    for (final entry in entries) {
+      if (entry.unsafe) {
+        unsafe++;
+        continue;
+      }
+      if (entry.isDirectory) continue;
+      var rel = entry.path;
+      if (stripRoot != null && rel.startsWith('$stripRoot/')) {
+        rel = rel.substring(stripRoot.length + 1);
+      }
+      if (existing.contains(rel) && !overwrite) {
+        skipped++;
+        continue;
+      }
+      if (toPlayground) {
+        await playground.writeFileBytes(
+            _playgroundUri(settings), rel, entry.bytes!);
+      } else {
+        await store.writeFileBytes(target!.id, rel, entry.bytes!);
+      }
+      if (existing.contains(rel)) {
+        overwritten++;
+      } else {
+        extracted++;
+      }
+      existing.add(rel);
+      if ((extracted + overwritten) % 100 == 0) {
+        onProgress?.call('Extracting… ${extracted + overwritten} files');
+      }
+    }
+    final where = toPlayground
+        ? 'Playground folder'
+        : 'project "${target!.name}"';
+    return (
+      message: 'Imported $name into $where: $extracted new, '
+          '$overwritten overwritten, $skipped skipped (already exists), '
+          '$unsafe unsafe skipped.',
+      project: toPlayground ? null : target,
+    );
+  }
 
   /// Creates or overwrites a UTF-8 text file in the Playground folder.
   Future<void> writePlaygroundFile(

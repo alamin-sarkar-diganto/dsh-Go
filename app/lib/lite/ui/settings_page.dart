@@ -996,7 +996,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             ),
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.2.0'),
+              const LiteInfoRow(label: 'Version', value: '1.3.0'),
               const LiteInfoRow(label: 'License', value: 'AGPL-3.0'),
               const LiteInfoRow(label: 'Runtime', value: 'None (Gemini direct API)'),
               const LiteInfoRow(label: 'Max file', value: '5 GB attach / share'),

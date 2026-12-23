@@ -35,6 +35,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
   /// 'project' or 'playground' — the two chats/workspaces never mix.
   String _mode = 'project';
   bool _exporting = false;
+  bool _importing = false;
 
   /// Distinct pseudo-project so Playground chat history is stored
   /// separately from every real project chat.
@@ -291,6 +292,73 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Zip export failed: $e')));
     } finally {
       if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  /// Import zip: pick a .zip, choose destination (current project /
+  /// new project / Playground), extract with progress + result.
+  Future<void> _importZip() async {
+    if (_importing) return;
+    final settings = ref.read(liteSettingsProvider);
+    final picked = await NativeLite.pickFiles();
+    if (!mounted || picked.isEmpty) return;
+    final zip = picked.firstWhere(
+      (f) => '${f['name'] ?? ''}'.toLowerCase().endsWith('.zip'),
+      orElse: () => picked.first,
+    );
+    if (!'${zip['name'] ?? ''}'.toLowerCase().endsWith('.zip')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Zip file pick koro (.zip).')),
+      );
+      return;
+    }
+    final choice = await showDialog<({String dest, bool overwrite})>(
+      context: context,
+      builder: (context) => _ImportZipDialog(
+        zipName: '${zip['name']}',
+        currentProject: _selected?.name,
+        hasPlayground: settings.hasPlayground,
+        defaultDest: _isPlayground ? 'playground' : 'current',
+      ),
+    );
+    if (choice == null || !mounted) return;
+    setState(() => _importing = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final result = await _bridge.importZip(
+        picked: zip,
+        settings: settings,
+        project: choice.dest == 'current' ? _selected : null,
+        newProjectName: choice.dest == 'new'
+            ? '${zip['name']}'.replaceAll(RegExp(r'\.zip$', caseSensitive: false), '')
+            : null,
+        toPlayground: choice.dest == 'playground',
+        overwrite: choice.overwrite,
+        onProgress: (m) => messenger.showSnackBar(
+          SnackBar(content: Text(m), duration: const Duration(seconds: 2)),
+        ),
+      );
+      if (!mounted) return;
+      if (result.project != null) {
+        setState(() {
+          _projects = [
+            result.project!,
+            ..._projects.where((p) => p.id != result.project!.id),
+          ];
+          _selectedId = result.project!.id;
+          _mode = 'project';
+          _chatEpoch++;
+        });
+      }
+      _scaffoldKey.currentState?.closeDrawer();
+      messenger.showSnackBar(SnackBar(content: Text(result.message)));
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+            SnackBar(content: Text('Zip import failed: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
     }
   }
 
@@ -591,6 +659,12 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                     ),
                     LiteListRow(
                       icon: AppIcons.archive,
+                      title: _importing ? 'Importing zip…' : 'Import zip',
+                      subtitle: 'Extract a .zip into Project or Playground',
+                      onTap: _importing ? null : _importZip,
+                    ),
+                    LiteListRow(
+                      icon: AppIcons.archive,
                       title: 'Export zip',
                       subtitle: _isPlayground ? 'Playground text files to Downloads' : 'Current project to Downloads',
                       onTap: _exporting ? null : _exportZip,
@@ -656,6 +730,97 @@ class _NewProjectDialogState extends State<_NewProjectDialog> {
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(onPressed: _name.text.trim().isEmpty ? null : _create, child: const Text('Create')),
+      ],
+    );
+  }
+}
+
+
+class _ImportZipDialog extends StatefulWidget {
+  const _ImportZipDialog({
+    required this.zipName,
+    required this.currentProject,
+    required this.hasPlayground,
+    required this.defaultDest,
+  });
+
+  final String zipName;
+  final String? currentProject;
+  final bool hasPlayground;
+  final String defaultDest;
+
+  @override
+  State<_ImportZipDialog> createState() => _ImportZipDialogState();
+}
+
+class _ImportZipDialogState extends State<_ImportZipDialog> {
+  late String _dest = widget.defaultDest == 'playground' &&
+          !widget.hasPlayground
+      ? 'new'
+      : widget.defaultDest;
+  bool _overwrite = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Import ${widget.zipName}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Kothay extract korba? Unsafe entries (../) '
+              'skip hobe. Limit: zip 256 MB, password zip cholbe na.'),
+          RadioGroup<String>(
+            groupValue: _dest,
+            onChanged: (v) {
+              if (v != null) setState(() => _dest = v);
+            },
+            child: Column(children: [
+          RadioListTile<String>(
+            value: 'current',
+            enabled: widget.currentProject != null,
+            title: Text('Current project'
+                '${widget.currentProject == null ? '' : ' (${widget.currentProject})'}'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+          RadioListTile<String>(
+            value: 'new',
+            title: const Text('New project (zip er naam e)'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+          RadioListTile<String>(
+            value: 'playground',
+            enabled: widget.hasPlayground,
+            title: Text(widget.hasPlayground
+                ? 'Playground folder'
+                : 'Playground folder (age pick koro)'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+            ]),
+          ),
+          SwitchListTile(
+            value: _overwrite,
+            onChanged: (v) => setState(() => _overwrite = v),
+            title: const Text('Overwrite existing files'),
+            subtitle: const Text('Off thakle existing file skip hobe'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop((dest: _dest, overwrite: _overwrite)),
+          child: const Text('Extract'),
+        ),
       ],
     );
   }
