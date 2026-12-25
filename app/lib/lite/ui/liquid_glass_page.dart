@@ -111,6 +111,16 @@ class LiteLiquidGlassPage extends ConsumerWidget {
               'glass cards, with blur and dim controls.',
             ),
             children: [
+              RadioGroup<String>(
+                groupValue:
+                    settings.stringExtra('themeOption', fallback: 'default'),
+                onChanged: (v) async {
+                  if (v == null) return;
+                  await controller.setExtra('themeOption', v);
+                  await controller.setBoolExtra('liquidGlass', v != 'default');
+                },
+                child: Column(
+                  children: [
               for (final (id, label, desc) in const [
                 ('default', 'Default', 'Solid cards, fastest'),
                 ('liquid', 'Liquid Glass', 'Glass cards, editable below'),
@@ -118,16 +128,12 @@ class LiteLiquidGlassPage extends ConsumerWidget {
               ])
                 RadioListTile<String>(
                   value: id,
-                  groupValue:
-                      settings.stringExtra('themeOption', fallback: 'default'),
                   title: Text(label),
                   subtitle: Text(desc),
-                  onChanged: (v) async {
-                    if (v == null) return;
-                    await controller.setExtra('themeOption', v);
-                    await controller.setBoolExtra('liquidGlass', v != 'default');
-                  },
                 ),
+                  ],
+                ),
+              ),
               LiteSettingsTile(
                 icon: Icons.photo_library_outlined,
                 tint: 2,

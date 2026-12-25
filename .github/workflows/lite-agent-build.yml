@@ -110,3 +110,5 @@ jobs:
           path: |
             /tmp/analyze.log
             /tmp/build.log
+            /tmp/test.log
+            /tmp/certs.log
