@@ -13,7 +13,7 @@ rm -rf runtime market sdk services site infra examples docs tooling \
   app/shaders/fx/img_fx_mosaic.frag
 
 # Tests: keep only Lite Agent tests.
-find app/test -mindepth 1 -maxdepth 1 ! -name 'lite_*_test.dart' ! -name 'flutter_test_config.dart' -exec rm -rf {} +
+find app/test -mindepth 1 -maxdepth 1 ! -name 'lite_*_test.dart' -exec rm -rf {} +
 
 # Feature UI + state that Lite Agent does not ship (UI lock: kept screens stay).
 # Keep only ui/theme, ui/common and the settings tile pattern; every other
