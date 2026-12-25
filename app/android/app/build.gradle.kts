@@ -79,6 +79,14 @@ android {
 
     buildTypes {
         release {
+            // Explicit: proguard-rules.pro age reference chilo na,
+            // tai R8 keep rule apply hoto na (onToken rename bug).
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (rootProject.file("key.properties").exists()) {
                 signingConfigs.getByName("liteRelease")
             } else {
