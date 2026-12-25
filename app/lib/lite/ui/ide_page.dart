@@ -101,6 +101,8 @@ class _State extends State<LiteIdePage> {
   final _find = TextEditingController();
   final _replace = TextEditingController();
   bool _showFind = false;
+  bool _showMinimap = true;
+  Map<String, String> _gitStatus = const {};
 
   @override
   void initState() {
@@ -131,6 +133,7 @@ class _State extends State<LiteIdePage> {
           _loading = false;
         });
       }
+      _loadGitStatus();
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -139,6 +142,107 @@ class _State extends State<LiteIdePage> {
         });
       }
     }
+  }
+
+  Future<void> _loadGitStatus() async {
+    try {
+      final result = await LinuxEnv().runCommand(
+        'git -C ${widget.guestWorkspacePath} status --porcelain 2>/dev/null || true',
+        timeoutSec: 30,
+        cwd: widget.guestWorkspacePath,
+      );
+      final map = <String, String>{};
+      for (final line in '${result['output']}'.split('\n')) {
+        if (line.length > 3) map[line.substring(3).trim()] = line.substring(0, 2).trim();
+      }
+      if (mounted) setState(() => _gitStatus = map);
+    } catch (_) {}
+  }
+
+  Future<void> _searchInFiles() async {
+    final query = await _prompt('Search in files', 'text to find');
+    if (query == null || query.isEmpty || !mounted) return;
+    final hits = <String>[];
+    for (final entry in _entries.where((e) => !e.isDir).take(300)) {
+      try {
+        final content = await widget.readFile(entry.path);
+        final lines = content.split('\n');
+        for (var i = 0; i < lines.length; i++) {
+          if (lines[i].contains(query)) {
+            hits.add('${entry.path}:${i + 1}: ${lines[i].trim()}');
+            if (hits.length >= 100) break;
+          }
+        }
+      } catch (_) {}
+      if (hits.length >= 100) break;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Search: $query (${hits.length})'),
+        content: SizedBox(
+          width: double.maxFinite,
+          height: 420,
+          child: ListView.builder(
+            itemCount: hits.length,
+            itemBuilder: (_, i) => ListTile(
+              title: Text(hits[i], maxLines: 2),
+              onTap: () {
+                Navigator.pop(ctx);
+                _open(hits[i].split(':').first);
+              },
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  List<String> _completions(String path) {
+    final ext = path.split('.').last.toLowerCase();
+    return switch (ext) {
+      'kt' || 'java' => ['fun ', 'val ', 'var ', 'class ', 'import ', 'println()', 'if () {}', 'when () {}'],
+      'dart' => ['void ', 'final ', 'const ', 'class ', 'import ', 'print();', 'Widget build(BuildContext context) {}'],
+      'py' => ['def ', 'class ', 'import ', 'print()', 'if __name__ == "__main__":'],
+      'js' || 'ts' => ['const ', 'let ', 'function ', 'console.log();', 'import ', 'export '],
+      'html' => ['<div></div>', '<p></p>', '<a href=""></a>', '<button></button>'],
+      'css' => ['display: flex;', 'color: ;', 'margin: ;', 'padding: ;'],
+      'json' => ['"key": "value"', '"key": []', '"key": {}'],
+      'md' => ['# ', '## ', '- ', '```\n```', '[text](url)'],
+      _ => ['TODO: '],
+    };
+  }
+
+  String? _bracketError(String code) {
+    final stack = <String>[];
+    const pairs = {')': '(', ']': '[', '}': '{'};
+    var inString = false;
+    var quote = '';
+    for (var i = 0; i < code.length; i++) {
+      final c = code[i];
+      if (inString) {
+        if (c == quote && (i == 0 || code[i - 1] != '\\')) inString = false;
+        continue;
+      }
+      if (c == '"' || c == "'") {
+        inString = true;
+        quote = c;
+      } else if ('([{'.contains(c)) {
+        stack.add(c);
+      } else if (pairs.containsKey(c)) {
+        if (stack.isEmpty || stack.last != pairs[c]) {
+          return 'Unmatched $c';
+        }
+        stack.removeLast();
+      }
+    }
+    return stack.isEmpty ? null : 'Unclosed ${stack.last}';
   }
 
   Future<void> _checkLive() async {
@@ -352,6 +456,17 @@ class _State extends State<LiteIdePage> {
                 ),
                 const Spacer(),
                 IconButton(
+                  icon: const Icon(Icons.manage_search),
+                  tooltip: 'Search in files',
+                  onPressed: _searchInFiles,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.view_sidebar_outlined),
+                  tooltip: 'Minimap',
+                  onPressed: () =>
+                      setState(() => _showMinimap = !_showMinimap),
+                ),
+                IconButton(
                   icon: const Icon(Icons.search),
                   tooltip: 'Find / replace',
                   onPressed: () => setState(() => _showFind = !_showFind),
@@ -444,7 +559,7 @@ class _State extends State<LiteIdePage> {
                                 for (final entry in _entries)
                                   if (!entry.isDir && _visible(entry.path))
                                     _treeRow(
-                                      label: entry.path.split('/').last,
+                                      label: '${entry.path.split('/').last}${_gitStatus.containsKey(entry.path) ? ' ●' : ''}',
                                       depth: entry.path.split('/').length - 1,
                                       icon: Icons.insert_drive_file_outlined,
                                       selected: tab?.path == entry.path,
@@ -575,7 +690,44 @@ class _State extends State<LiteIdePage> {
 
   Widget _editor(_Tab tab, ColorScheme scheme) {
     final lines = tab.controller.text.split('\n').length;
-    return Row(
+    final bracketError = _bracketError(tab.controller.text);
+    return Column(
+      children: [
+        if (bracketError != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            color: scheme.errorContainer,
+            child: Text('⚠ $bracketError',
+                style: TextStyle(color: scheme.onErrorContainer)),
+          ),
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            children: [
+              for (final completion in _completions(tab.path))
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ActionChip(
+                    label: Text(completion.trim()),
+                    onPressed: () {
+                      final sel = tab.controller.selection;
+                      final at = sel.isValid ? sel.start : tab.controller.text.length;
+                      tab.controller.text = tab.controller.text
+                          .replaceRange(at, at, completion);
+                      tab.controller.selection =
+                          TextSelection.collapsed(offset: at + completion.length);
+                      setState(() {});
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
@@ -604,11 +756,21 @@ class _State extends State<LiteIdePage> {
             onChanged: (_) => setState(() {}),
           ),
         ),
-        // Syntax-highlighted read view strip (keywords/strings/
-        // comments colored) — toggle via Preview for md/image.
-        SizedBox(
-          width: 0,
-          child: _highlighted(tab.controller.text, scheme),
+        if (_showMinimap)
+          Container(
+            width: 36,
+            padding: const EdgeInsets.all(4),
+            color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            child: CustomPaint(
+              painter: _MinimapPainter(
+                lines: tab.controller.text.split('\n'),
+                color: scheme.onSurfaceVariant,
+              ),
+              size: Size.infinite,
+            ),
+          ),
+          ],
+          ),
         ),
       ],
     );
@@ -663,4 +825,28 @@ class _State extends State<LiteIdePage> {
           tab.controller.text, Theme.of(context).colorScheme),
     );
   }
+}
+
+class _MinimapPainter extends CustomPainter {
+  _MinimapPainter({required this.lines, required this.color});
+  final List<String> lines;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (lines.isEmpty) return;
+    final paint = Paint()..color = color.withValues(alpha: 0.55);
+    final lineHeight = (size.height / lines.length).clamp(1.0, 3.0);
+    for (var i = 0; i < lines.length; i++) {
+      final width = (lines[i].trim().length * 0.7).clamp(0.0, size.width - 8);
+      if (width <= 0) continue;
+      canvas.drawRect(
+        Rect.fromLTWH(4, i * lineHeight, width, lineHeight * 0.7),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MinimapPainter old) => old.lines != lines;
 }

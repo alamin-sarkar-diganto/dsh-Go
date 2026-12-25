@@ -39,13 +39,17 @@ class GgufEngine {
 
   Future<bool> isInstalled() async {
     final rootfs = await _linux.rootfsDir();
-    return File('${rootfs.path}/opt/llama/llama-server').exists() ||
-        Directory('${rootfs.path}/opt/llama').existsSync() &&
-            await _linux
-                .runCommand('test -x /opt/llama/llama-server && echo ok',
-                    timeoutSec: 30)
-                .then((r) => '${r['output']}'.contains('ok'))
-                .catchError((_) => false);
+    if (await File('${rootfs.path}/opt/llama/llama-server').exists()) {
+      return true;
+    }
+    try {
+      final r = await _linux.runCommand(
+          'test -x /opt/llama/llama-server && echo ok',
+          timeoutSec: 30);
+      return '${r['output']}'.contains('ok');
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Map<String, dynamic>> install({

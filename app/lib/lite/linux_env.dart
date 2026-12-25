@@ -641,6 +641,15 @@ class LinuxEnv {
       check: 'git --version',
       description: 'Git version control — clone, commit and push repositories from Ubuntu.',
     ),
+    'android': (
+      label: 'Android Build (JDK17 + SDK + Gradle)',
+      packages: 'openjdk-17-jdk-headless',
+      check: 'java -version',
+      description: 'Optional local Android compile setup: JDK 17, '
+          'Android SDK command-line tools and Gradle inside Ubuntu. '
+          'Large download (~1 GB+ with SDK) and slow on this phone; '
+          'GitHub Actions remains the default, faster build route.',
+    ),
     'build': (
       label: 'Build tools',
       packages: 'build-essential pkg-config',
@@ -735,6 +744,31 @@ class LinuxEnv {
       // failing every pack with exit 100. Retry the whole pack
       // once after a repair pass if it still fails.
       Future<Map<String, dynamic>> attempt() async {
+        if (packId == 'android') {
+          final script = 'export DEBIAN_FRONTEND=noninteractive; '
+              'set -o pipefail; { '
+              'dpkg --configure -a; apt-get update && '
+              'apt-get install -y --no-install-recommends '
+              'openjdk-17-jdk-headless curl unzip ca-certificates && '
+              'mkdir -p /opt/android-sdk/cmdline-tools && '
+              'cd /tmp && curl -L --progress-bar -o cmdtools.zip '
+              'https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip && '
+              'unzip -q -o cmdtools.zip -d /opt/android-sdk/cmdline-tools && '
+              'mv /opt/android-sdk/cmdline-tools/cmdline-tools '
+              '/opt/android-sdk/cmdline-tools/latest 2>/dev/null || true; '
+              'export ANDROID_HOME=/opt/android-sdk; '
+              'yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager '
+              '--licenses >/dev/null 2>&1; '
+              '/opt/android-sdk/cmdline-tools/latest/bin/sdkmanager '
+              '"platform-tools" "platforms;android-35" "build-tools;35.0.0" && '
+              'curl -L --progress-bar -o /tmp/gradle.zip '
+              'https://services.gradle.org/distributions/gradle-8.9-bin.zip && '
+              'unzip -q -o /tmp/gradle.zip -d /opt && '
+              'ln -sf /opt/gradle-8.9/bin/gradle /usr/local/bin/gradle && '
+              'java -version && gradle --version | head -3; '
+              '} 2>&1 | tee /var/log/lite-pack.log';
+          return runCommand(script, timeoutSec: 1800);
+        }
         final script = 'export DEBIAN_FRONTEND=noninteractive; '
             'set -o pipefail; '
             '{ dpkg --configure -a; '

@@ -477,14 +477,14 @@ class AgentTools {
       tool(
         'install_linux_pack',
         'Install software inside Ubuntu yourself: a package pack '
-            '(python, node, git, build, opencode, llama) or arbitrary '
+            '(python, node, git, build, android, opencode, llama) or arbitrary '
             'apt packages (compilers/tools). Use this when a command '
             'fails because a tool is missing instead of telling the '
             'user to install it. The user sees a permission prompt '
             '(ask mode) and live download progress with speed. '
             'apt under PRoot is slow; large installs take minutes.',
         {
-          'pack': str('Pack id: python|node|git|build|opencode|llama'),
+          'pack': str('Pack id: python|node|git|build|android|opencode|llama'),
           'packages': str('Or space-separated apt package names, '
               'e.g. "gcc make cmake"'),
         },
