@@ -252,7 +252,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                         actions: [
                           TextButton(
                             onPressed: () => Navigator.pop(dctx),
-                            child: const Text('Close'),
+                            child: const Text('Bondho'),
                           ),
                         ],
                       ),

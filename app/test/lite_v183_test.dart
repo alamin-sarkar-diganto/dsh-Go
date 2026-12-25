@@ -58,6 +58,14 @@ void main() {
       expect(meta['qwen2.context_length'], 32768);
     });
 
+    test('About version pubspec er sathe mile (purono version na)', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final v = RegExp(r'version: ([0-9.]+)').firstMatch(pubspec)!.group(1);
+      final settings =
+          File('lib/lite/ui/settings_page.dart').readAsStringSync();
+      expect(settings, contains("value: '$v'"));
+    });
+
     test('thinking label strips terminal prefixes', () {
       expect(liteThinkingLabel(r'$ write_file main.dart'),
           'write_file main.dart');

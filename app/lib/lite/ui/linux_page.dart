@@ -200,14 +200,14 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Delete Linux environment?'),
+        title: const Text('Linux environment delete korba?'),
         content: const Text(
-            'Ubuntu rootfs, workspace files inside Linux, and downloads '
-            'will be removed. Chat and projects outside Linux stay.'),
+            'Ubuntu, Linux er vitore workspace file ar download sob '
+            'muche jabe. Chat ar baire project thakbe.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
+              child: const Text('Bad dao')),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Delete')),
@@ -244,11 +244,11 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 icon: AppIcons.terminal,
                 tint: 1,
                 title: switch (s?.stage) {
-                  LinuxStage.ready => 'Linux ready',
-                  LinuxStage.failed => 'Install problem / interrupted',
-                  null => 'Checking…',
-                  LinuxStage.notInstalled => 'Not installed',
-                  _ => 'Installing: ${s!.stage.name}',
+                  LinuxStage.ready => 'Linux ready ache',
+                  LinuxStage.failed => 'Install problem / majhkhane theme gese',
+                  null => 'Check hocche…',
+                  LinuxStage.notInstalled => 'Install kora nai',
+                  _ => 'Install hocche: ${s!.stage.name}',
                 },
                 subtitle: (s?.message.isNotEmpty ?? false)
                     ? s!.message
@@ -278,23 +278,23 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                       FilledButton(
                         onPressed: _working ? null : _install,
                         child: Text(s?.stage == LinuxStage.failed
-                            ? 'Resume / Repair'
-                            : 'Install Ubuntu'),
+                            ? 'Resume / Repair koro'
+                            : 'Ubuntu install koro'),
                       ),
                     if (_working)
                       OutlinedButton(
                         onPressed: _env.cancel,
-                        child: const Text('Cancel'),
+                        child: const Text('Bad dao'),
                       ),
                     if (s?.ready ?? false)
                       FilledButton(
                         onPressed: _working ? null : _test,
-                        child: const Text('Test shell'),
+                        child: const Text('Shell test koro'),
                       ),
                     if (s != null && s.stage != LinuxStage.notInstalled)
                       OutlinedButton(
                         onPressed: _working ? null : _delete,
-                        child: const Text('Delete / Reset'),
+                        child: const Text('Delete / Reset koro'),
                       ),
                   ],
                 ),
@@ -311,7 +311,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
           ),
           if ((s?.ready ?? false) && widget.mode != 'package')
             LiteSettingsSection(
-              title: 'Terminal & agent tool',
+              title: 'Terminal ar agent tool',
               footer: const Text(
                 'Agent ekhon run_linux_command tool diye Ubuntu te real '
                 'command chalate pare. Project sync hoy '
@@ -324,8 +324,8 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 LiteSettingsTile(
                   icon: AppIcons.terminal,
                   tint: 1,
-                  title: 'Open terminal',
-                  subtitle: 'Command runner · history · copy output',
+                  title: 'Terminal kholo',
+                  subtitle: 'Command chalaw · history · output copy',
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => const LiteLinuxTerminalPage(),
@@ -336,7 +336,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
             ),
           if ((s?.ready ?? false) && widget.mode != 'linux')
             LiteSettingsSection(
-              title: 'Package packs',
+              title: 'Package pack',
               footer: const Text(
                 'Ek sathe koyekta pack download korte parba, prottektar '
                 'alada progress/speed, Stop button ache. Install ekta '
@@ -442,7 +442,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
             ),
           if (widget.mode == 'package' && !(s?.ready ?? false))
             LiteSettingsSection(
-              title: 'Package packs',
+              title: 'Package pack',
               footer: const Text(
                   'Package install korte age Linux tab theke Ubuntu '
                   'install koro. Ubuntu ready hole ekhane Python, Node, '
@@ -467,12 +467,12 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
             ),
           if (widget.mode != 'package')
           LiteSettingsSection(
-            title: 'Storage & device',
+            title: 'Storage ar device',
             children: [
               LiteSettingsTile(
                 icon: AppIcons.archive,
                 tint: 2,
-                title: 'Free space',
+                title: 'Khali jayga',
                 subtitle: s == null
                     ? '…'
                     : '${_gb(s.freeBytes)} free · Linux uses ${_gb(s.rootfsBytes)} · install gate 1.20 GB',
@@ -506,7 +506,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
           ),
           if (widget.mode != 'package')
           LiteSettingsSection(
-            title: 'Licenses',
+            title: 'License',
             footer: const Text(
               'PRoot (GPL-2.0) + libtalloc (LGPL) + libandroid-shmem '
               '(BSD-style), unmodified Termux builds. Ubuntu base image '

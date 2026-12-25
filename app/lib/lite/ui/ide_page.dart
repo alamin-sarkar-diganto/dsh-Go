@@ -198,7 +198,7 @@ class _State extends State<LiteIdePage> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Close')),
+              child: const Text('Bondho')),
         ],
       ),
     );
@@ -487,22 +487,22 @@ class _State extends State<LiteIdePage> {
                   Expanded(
                     child: TextField(
                       controller: _find,
-                      decoration: const InputDecoration(labelText: 'Find'),
+                      decoration: const InputDecoration(labelText: 'Khujo'),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: TextField(
                       controller: _replace,
-                      decoration: const InputDecoration(labelText: 'Replace'),
+                      decoration: const InputDecoration(labelText: 'Bodlao'),
                     ),
                   ),
                   TextButton(
                       onPressed: () => _findReplace(false),
-                      child: const Text('Find')),
+                      child: const Text('Khujo')),
                   TextButton(
                       onPressed: () => _findReplace(true),
-                      child: const Text('Replace all')),
+                      child: const Text('Sob bodlao')),
                 ],
               ),
             ),
@@ -781,12 +781,12 @@ class _State extends State<LiteIdePage> {
           children: [
             ListTile(
               leading: const Icon(Icons.drive_file_rename_outline),
-              title: const Text('Rename'),
+              title: const Text('Naam bodlao'),
               onTap: () => Navigator.pop(ctx, 'rename'),
             ),
             ListTile(
               leading: const Icon(Icons.delete_outline),
-              title: const Text('Delete'),
+              title: const Text('Delete koro'),
               onTap: () => Navigator.pop(ctx, 'delete'),
             ),
           ],

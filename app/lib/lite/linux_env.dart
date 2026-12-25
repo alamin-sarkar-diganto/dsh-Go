@@ -630,34 +630,33 @@ class LinuxEnv {
       label: 'Python',
       packages: 'python3 python3-pip python3-venv',
       check: 'python3 --version',
-      description: 'Python interpreter, pip and venv — run and build Python scripts and tools.',
+      description: 'Python, pip ar venv — Python script/tool chalano ar banano.',
     ),
     'node': (
       label: 'Node.js',
       packages: 'nodejs npm',
       check: 'node --version',
-      description: 'Node.js runtime and npm — run JavaScript/TypeScript tools and servers.',
+      description: 'Node.js ar npm — JavaScript/TypeScript tool/server chalano.',
     ),
     'git': (
       label: 'Git',
       packages: 'git ca-certificates',
       check: 'git --version',
-      description: 'Git version control — clone, commit and push repositories from Ubuntu.',
+      description: 'Git — Ubuntu theke repo clone, commit, push.',
     ),
     'android': (
       label: 'Android Build (JDK17 + SDK + Gradle)',
       packages: 'openjdk-17-jdk-headless',
       check: 'java -version',
-      description: 'Optional local Android compile setup: JDK 17, '
-          'Android SDK command-line tools and Gradle inside Ubuntu. '
-          'Large download (~1 GB+ with SDK) and slow on this phone; '
-          'GitHub Actions remains the default, faster build route.',
+      description: 'Optional local Android compile: JDK 17, Android SDK ar '
+          'Gradle Ubuntu-r vitore. Boro download (~1 GB+), phone e '
+          'slow; GitHub Actions default fast route.',
     ),
     'build': (
       label: 'Build tools',
       packages: 'build-essential pkg-config',
       check: 'gcc --version | head -1',
-      description: 'C/C++ compiler toolchain (gcc, make) — compile native programs and libraries.',
+      description: 'C/C++ compiler (gcc, make) — native program compile.',
     ),
   };
 

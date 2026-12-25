@@ -150,7 +150,7 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
               LiteSettingsTile(
                 icon: AppIcons.working,
                 tint: 1,
-                title: 'Build status',
+                title: 'Build er obostha',
                 subtitle: info?.runId == null ? null : 'Actions run #${info!.runId}',
                 trailing: LiteStatusChip(tone: tone, label: statusLabel),
                 chevron: false,
@@ -162,18 +162,18 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
                 LiteSettingsTile(
                   icon: AppIcons.warning,
                   tint: 3,
-                  title: 'Could not refresh from GitHub',
+                  title: 'GitHub theke refresh holo na',
                   subtitle: info!.refreshError,
                   chevron: false,
                 ),
             ],
           ),
           LiteSettingsSection(
-            title: 'Steps',
+            title: 'Step gula',
             children: [
               _StepRow(
                 icon: AppIcons.uploadToHost,
-                title: 'Push to GitHub',
+                title: 'GitHub e push',
                 state: hasRepo ? _StepState.done : _StepState.pending,
                 detail: project.githubRepo,
               ),
@@ -191,7 +191,7 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
               ),
               _StepRow(
                 icon: AppIcons.download,
-                title: 'APK on this phone',
+                title: 'Phone e APK',
                 state: (info?.hasApk ?? false) ? _StepState.done : _StepState.pending,
                 detail: info?.apkSizeBytes == null ? null : _sizeLabel(info!.apkSizeBytes!),
               ),
@@ -226,7 +226,7 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
                           icon: _downloading
                               ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                               : const Icon(AppIcons.download, size: 18),
-                          label: const Text('Re-download'),
+                          label: const Text('Abar download'),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -236,7 +236,7 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
                           icon: _installing
                               ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
                               : const Icon(AppIcons.download, size: 18),
-                          label: const Text('Install APK'),
+                          label: const Text('APK install koro'),
                         ),
                       ),
                     ],
@@ -257,8 +257,8 @@ class _LiteBuildPageState extends State<LiteBuildPage> {
                 const LiteSettingsTile(
                   icon: AppIcons.info,
                   tint: 4,
-                  title: 'No APK yet',
-                  subtitle: 'Chat with the agent: it pushes, builds, then the APK lands here.',
+                  title: 'Ekhono APK nai',
+                  subtitle: 'Agent ke bolo: push kore build korbe, APK ekhane asbe.',
                   chevron: false,
                 ),
               if (_actionError != null)
