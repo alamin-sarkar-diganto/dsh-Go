@@ -176,6 +176,22 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 ),
             ],
           ),
+          if ((s?.log.isNotEmpty ?? false))
+            LiteSettingsSection(
+              title: 'Install log',
+              footer: const Text(
+                  'Problem hole ei log er screenshot pathalei hobe — '
+                  'stage ar entry shoho thake.'),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  child: SelectableText(
+                    s!.log,
+                    style: AppType.monoSmall(color: scheme.onSurface),
+                  ),
+                ),
+              ],
+            ),
           LiteSettingsSection(
             title: 'Storage & device',
             children: [

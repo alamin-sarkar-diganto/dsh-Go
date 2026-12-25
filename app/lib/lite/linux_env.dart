@@ -36,6 +36,7 @@ class LinuxStatus {
     this.batteryExempt = false,
     this.arm64 = false,
     this.prootPresent = false,
+    this.log = '',
   });
 
   final LinuxStage stage;
@@ -48,6 +49,9 @@ class LinuxStatus {
   final bool batteryExempt;
   final bool arm64;
   final bool prootPresent;
+
+  /// Tail of install.log — one screenshot shows stage + entry.
+  final String log;
 
   bool get ready => stage == LinuxStage.ready;
   bool get busy =>
@@ -136,6 +140,29 @@ class LinuxEnv {
     await tmp.rename(_marker(base).path);
   }
 
+  File _logFile(Directory base) => File('${base.path}/install.log');
+
+  Future<void> _log(Directory base, String line) async {
+    try {
+      await _logFile(base).writeAsString(
+          '${DateTime.now().toIso8601String()} $line\n',
+          mode: FileMode.append, flush: true);
+    } catch (_) {}
+  }
+
+  Future<String> _logTail(Directory base) async {
+    try {
+      final f = _logFile(base);
+      if (!await f.exists()) return '';
+      final lines = await f.readAsLines();
+      return lines.length <= 40
+          ? lines.join('\n')
+          : lines.sublist(lines.length - 40).join('\n');
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<Map<String, dynamic>> _info() async {
     final raw = await _channel.invokeMapMethod<String, dynamic>('info');
     return raw ?? {};
@@ -179,6 +206,7 @@ class LinuxEnv {
       batteryExempt: info['batteryExempt'] == true,
       arm64: abis.contains('arm64-v8a'),
       prootPresent: info['prootPresent'] == true,
+      log: await _logTail(base),
     );
   }
 
@@ -195,6 +223,7 @@ class LinuxEnv {
         {double? progress, bool persist = true}) async {
       if (persist) {
         await _writeMarker(base, {'stage': stage.name, 'message': message});
+        await _log(base, '[${stage.name}] $message');
       }
       final info = await _info();
       onStatus(LinuxStatus(
@@ -205,6 +234,7 @@ class LinuxEnv {
         batteryExempt: info['batteryExempt'] == true,
         arm64: ((info['abis'] as List?) ?? const []).contains('arm64-v8a'),
         prootPresent: info['prootPresent'] == true,
+        log: await _logTail(base),
       ));
     }
 
@@ -251,18 +281,17 @@ class LinuxEnv {
             'Checksum mismatch — download deleted. Tap Resume to retry.');
       }
 
-      // ---- extract (native, path-traversal guarded)
-      final bash = File('${rootfs.path}/bin/bash');
-      if (!await bash.exists()) {
+      // ---- extract (native pure-Kotlin tar extractor, idempotent:
+      // a killed extract simply runs again and overwrites; the
+      // completion marker, not bash existence, decides "done" —
+      // a partial tree can already contain bash).
+      final extractDone = File('${base.path}/.extract-complete');
+      if (!await extractDone.exists()) {
         await report(LinuxStage.extract, 'Extracting rootfs…');
-        if (await rootfs.exists()) {
-          await _channel
-              .invokeMethod('deleteTree', {'path': rootfs.path});
-        }
-        await _channel.invokeMethod('extract', {
-          'tarPath': tar.path,
-          'dest': rootfs.path,
-        });
+        final stats = await _channel.invokeMapMethod<String, dynamic>(
+            'extract', {'tarPath': tar.path, 'dest': rootfs.path});
+        await _log(base, 'extract stats: $stats');
+        await extractDone.writeAsString('$stats', flush: true);
       }
       if (_cancelRequested) throw StateError('Cancelled by user.');
 
@@ -283,8 +312,12 @@ class LinuxEnv {
       await report(LinuxStage.ready,
           'Linux ready. ${'${smoke['output']}'.trim().replaceAll('\n', ' · ')}');
     } catch (e) {
+      await _log(base, '[failed] $e');
       await _writeMarker(base, {'stage': 'failed', 'message': '$e'});
-      onStatus(LinuxStatus(stage: LinuxStage.failed, message: '$e'));
+      onStatus(LinuxStatus(
+          stage: LinuxStage.failed,
+          message: '$e',
+          log: await _logTail(base)));
       rethrow;
     } finally {
       await _channel.invokeMethod('setForeground', {'on': false});

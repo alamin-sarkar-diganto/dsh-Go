@@ -66,15 +66,15 @@ jobs:
 
       - name: Rename + verify
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.4.1.apk
-          ls -lh LiteAgent-v1.4.1.apk
-          sha256sum LiteAgent-v1.4.1.apk
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.4.1.apk | head -5
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.4.2.apk
+          ls -lh LiteAgent-v1.4.2.apk
+          sha256sum LiteAgent-v1.4.2.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.4.2.apk | head -5
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LiteAgent-v1.4.1.apk
-          path: LiteAgent-v1.4.1.apk
+          name: LiteAgent-v1.4.2.apk
+          path: LiteAgent-v1.4.2.apk
 
       - uses: actions/upload-artifact@v7
         if: always()
