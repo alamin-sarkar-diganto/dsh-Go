@@ -219,6 +219,34 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                         },
                 ),
               const SizedBox(height: 8),
+              if (selected.isNotEmpty)
+                OutlinedButton.icon(
+                  icon: const Icon(AppIcons.done, size: 18),
+                  label: const Text('Test koro (log dekhabe)'),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    setState(() => _ggufBusy = true);
+                    final log = await GgufEngine().diagnose(selected);
+                    if (mounted) setState(() => _ggufBusy = false);
+                    await _refreshGguf();
+                    if (!mounted) return;
+                    await showDialog<void>(
+                      context: context,
+                      builder: (dctx) => AlertDialog(
+                        title: const Text('GGUF test log'),
+                        content: SingleChildScrollView(
+                            child: SelectableText(log)),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dctx),
+                            child: const Text('Close'),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              const SizedBox(height: 8),
               Wrap(spacing: 8, children: [
                 OutlinedButton(
                   onPressed: () async {

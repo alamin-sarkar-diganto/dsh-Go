@@ -348,10 +348,13 @@ Code rules:
               settings.doubleExtra('ggufRepeat', fallback: 1.1),
         );
         GgufEngine.configure(sampling);
-        controller.add(AgentProgressEvent('Loading GGUF model $modelName…'));
+        controller.add(AgentProgressEvent('GGUF model load hocche: $modelName…'));
         await GgufEngine().load(modelName);
-        final messages = <Map<String, String>>[
-          {'role': 'system', 'content': await _fullSystemPrompt()},
+        // Local model choto ctx (2048): full agent system prompt
+        // (base-i ~1050 token, plugin/SOUL shoho aro boro) dile
+        // prompt decode ei minute lege jay, first token ashe na —
+        // tai GGUF er jonno choto prompt + last koyekta turn.
+        final history = <Map<String, String>>[
           for (final turn in _contents)
             if ((turn['parts'] as List? ?? const [])
                 .any((part) => part is Map && part['text'] != null))
@@ -363,11 +366,37 @@ Code rules:
                 ].join('\n'),
               },
         ];
+        final recent = history.length > 6
+            ? history.sublist(history.length - 6)
+            : history;
+        final messages = <Map<String, String>>[
+          {
+            'role': 'system',
+            'content': 'Tumi Lite Agent, user er phone e chola local '
+                'AI. Bangla/Banglish e choto, clear answer dao. '
+                'Project: ${project.name}. Tool call korte parba na, '
+                'shudhu answer dao.',
+          },
+          for (final m in recent)
+            {
+              'role': m['role']!,
+              'content': m['content']!.length > 1200
+                  ? m['content']!.substring(m['content']!.length - 1200)
+                  : m['content']!,
+            },
+        ];
+        controller.add(const AgentProgressEvent(
+            'Model bhabche… prompt porche, ektu wait koro'));
         final buffer = StringBuffer();
         final stats = await GgufEngine().generate(
           messages,
-          maxTokens: 1024,
+          maxTokens: 768,
           withSampling: sampling,
+          onProgress: (line) {
+            if (!controller.isClosed) {
+              controller.add(AgentProgressEvent(line));
+            }
+          },
           onToken: (piece) {
             buffer.write(piece);
             if (!controller.isClosed) {
@@ -376,6 +405,13 @@ Code rules:
           },
         );
         finalText = buffer.toString();
+        if (finalText.trim().isEmpty) {
+          throw ProviderException(stats['stopped'] == true
+              ? 'GGUF generation thamano hoise.'
+              : 'GGUF model kono answer dey nai (tokens: '
+                  '${stats['tokens']}). GGUF chip theke Test koro '
+                  'chap diye log ta dekho.\n${stats['log'] ?? ''}');
+        }
         final tokS = (stats['tok_s'] as num?)?.toDouble() ?? 0;
         if (tokS > 0) {
           controller.add(AgentProgressEvent(

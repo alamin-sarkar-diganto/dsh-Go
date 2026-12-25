@@ -28,6 +28,7 @@ std::string g_log;  // last llama.cpp log lines, for real errors
 std::atomic<bool> g_stop{false};
 std::atomic<bool> g_generating{false};
 bool g_backend_ready = false;
+std::atomic<bool> g_loaded{false};
 
 void log_cb(ggml_log_level level, const char *text, void *) {
     if (!text) return;
@@ -52,6 +53,7 @@ void ensure_backend() {
 }
 
 void free_locked() {
+    g_loaded = false;
     if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
     g_model_path.clear();
@@ -123,8 +125,8 @@ Java_com_diganto_liteagent_LlamaNative_nativeLoad(
 
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = static_cast<uint32_t>(n_ctx);
-    cp.n_batch = 256;
-    cp.n_ubatch = 128;  // phone-safe compute buffer
+    cp.n_batch = 512;
+    cp.n_ubatch = 256;  // phone-safe compute buffer
     cp.n_seq_max = 1;
     cp.n_threads = n_threads;
     cp.n_threads_batch = n_threads;
@@ -138,6 +140,7 @@ Java_com_diganto_liteagent_LlamaNative_nativeLoad(
         return to_jstr(env, err);
     }
     g_model_path = path;
+    g_loaded = true;
 
     char desc[256] = {0};
     llama_model_desc(g_model, desc, sizeof(desc));
@@ -165,13 +168,15 @@ Java_com_diganto_liteagent_LlamaNative_nativeUnload(JNIEnv *, jobject) {
 
 JNIEXPORT jboolean JNICALL
 Java_com_diganto_liteagent_LlamaNative_nativeIsLoaded(JNIEnv *, jobject) {
-    std::lock_guard<std::mutex> lock(g_mu);
-    return g_model && g_ctx ? JNI_TRUE : JNI_FALSE;
+    // No lock: ping platform thread theke ashe, load er somoy
+    // block hole UI ANR lage.
+    return g_loaded ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_diganto_liteagent_LlamaNative_nativeLoadedPath(JNIEnv *env, jobject) {
-    std::lock_guard<std::mutex> lock(g_mu);
+    std::unique_lock<std::mutex> lock(g_mu, std::try_to_lock);
+    if (!lock.owns_lock()) return to_jstr(env, "(loading)");
     return to_jstr(env, g_model_path);
 }
 
@@ -268,14 +273,29 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
         n_tok = static_cast<int>(tokens.size());
     }
 
+    jclass cb_class = env->GetObjectClass(callback);
+    jmethodID on_token = env->GetMethodID(
+            cb_class, "onToken", "(Ljava/lang/String;)V");
+    auto emit = [&](const std::string &piece) {
+        if (!on_token || piece.empty()) return;
+        jstring js = env->NewStringUTF(piece.c_str());
+        env->CallVoidMethod(callback, on_token, js);
+        env->DeleteLocalRef(js);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    };
+
     llama_memory_clear(llama_get_memory(ctx), true);
     const auto t0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < n_tok; i += 128) {
+    for (int i = 0; i < n_tok; i += 256) {
         if (g_stop) return to_jstr(env, "{\"stopped\":true,\"tokens\":0}");
-        const int chunk = std::min(128, n_tok - i);
+        const int chunk = std::min(256, n_tok - i);
         llama_batch batch = llama_batch_get_one(tokens.data() + i, chunk);
         if (llama_decode(ctx, batch) != 0)
             return to_jstr(env, "ERROR: prompt decode fail:\n" + log_tail());
+        // Progress marker (Dart token hisebe ney na): first token
+        // ashar age user jeno dekhe model kaj korche.
+        emit(std::string("\x01PROMPT:") + std::to_string(i + chunk) +
+             "/" + std::to_string(n_tok));
     }
     const double prompt_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -299,13 +319,10 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
                                 .time_since_epoch().count())));
     }
 
-    jclass cb_class = env->GetObjectClass(callback);
-    jmethodID on_token = env->GetMethodID(
-            cb_class, "onToken", "(Ljava/lang/String;)V");
-
     const auto t_gen = std::chrono::steady_clock::now();
     int generated = 0;
     bool stopped = false;
+    std::string pending;  // ordhek UTF-8 buffer
     const int limit = std::min(max_tokens, n_ctx - n_tok - 1);
     for (int i = 0; i < limit; i++) {
         if (g_stop) { stopped = true; break; }
@@ -314,13 +331,24 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
         char piece[256];
         int32_t pn = llama_token_to_piece(vocab, tok, piece, sizeof(piece),
                                           0, false);
-        if (pn > 0 && on_token) {
-            jstring js = env->NewStringUTF(
-                    std::string(piece, std::min<int32_t>(pn, sizeof(piece)))
-                            .c_str());
-            env->CallVoidMethod(callback, on_token, js);
-            env->DeleteLocalRef(js);
-            if (env->ExceptionCheck()) { env->ExceptionClear(); break; }
+        if (pn > 0) {
+            // Token piece majhe majhe ordhek UTF-8 (Bangla) —
+            // NewStringUTF te vanga byte dile garbled/crash.
+            // Pura character na asha porjonto buffer e rakho.
+            pending.append(piece, std::min<int32_t>(pn, sizeof(piece)));
+            size_t valid = 0;
+            while (valid < pending.size()) {
+                unsigned char c = pending[valid];
+                size_t need = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2
+                              : (c & 0xF0) == 0xE0 ? 3
+                              : (c & 0xF8) == 0xF0 ? 4 : 1;
+                if (valid + need > pending.size()) break;
+                valid += need;
+            }
+            if (valid > 0) {
+                emit(pending.substr(0, valid));
+                pending.erase(0, valid);
+            }
         }
         generated++;
         llama_batch batch = llama_batch_get_one(&tok, 1);
@@ -330,12 +358,14 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
     const double gen_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t_gen).count();
     const double tok_s = gen_ms > 0 ? generated * 1000.0 / gen_ms : 0;
-    char json[512];
+    std::string tail = generated == 0 ? log_tail() : "";
+    if (tail.size() > 800) tail = tail.substr(tail.size() - 800);
+    char json[2048];
     snprintf(json, sizeof(json),
              "{\"tokens\":%d,\"prompt_tokens\":%d,\"tok_s\":%.2f,"
-             "\"prompt_ms\":%.0f,\"stopped\":%s}",
+             "\"prompt_ms\":%.0f,\"stopped\":%s,\"log\":\"%s\"}",
              generated, n_tok, tok_s, prompt_ms,
-             stopped ? "true" : "false");
+             stopped ? "true" : "false", json_escape(tail).c_str());
     return to_jstr(env, json);
 }
 

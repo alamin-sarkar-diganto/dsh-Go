@@ -187,6 +187,11 @@ class GgufEngine {
     if (path != null && await File(path).exists()) {
       if (File(path).absolute.path != target.absolute.path) {
         await File(path).copy(target.path);
+        if (await target.length() != await File(path).length()) {
+          await target.delete().catchError((_) => target);
+          throw ProviderException(
+              'Model copy pura hoy nai (size mile nai) — abar import koro.');
+        }
       }
     } else {
       final uri = '${file['uri'] ?? ''}';
@@ -225,6 +230,19 @@ class GgufEngine {
       throw ProviderException(
           'Model file pawa gelo na: $modelName — file ta abar import koro.');
     }
+    final size = await file.length();
+    final raf = await file.open();
+    final magic = await raf.read(4);
+    await raf.close();
+    if (size < 1024 * 1024 ||
+        magic.length < 4 ||
+        magic[0] != 0x47 || magic[1] != 0x47 ||
+        magic[2] != 0x55 || magic[3] != 0x46) {
+      throw ProviderException(
+          'Model file vanga/truncated mone hocche: $modelName '
+          '(${(size / 1048576).toStringAsFixed(1)} MB, GGUF header nai) '
+          '— file ta abar import koro. Path: ${file.path}');
+    }
     final ctx = (contextSize ?? sampling.contextSize).clamp(512, 8192).toInt();
     String? out;
     try {
@@ -245,6 +263,68 @@ class GgufEngine {
     }
     loadedModelName = modelName;
     await _startLocalServer();
+  }
+
+  /// Ek screenshot ei karon bojhar moto GGUF test log: native lib,
+  /// model file, load time, choto generation, tok/s ba real error.
+  /// Kokhono throw kore na.
+  Future<String> diagnose(String modelName) async {
+    final log = StringBuffer('GGUF test log\n');
+    try {
+      final ping = await _native
+          .invokeMapMethod<String, dynamic>('ping')
+          .timeout(const Duration(seconds: 10));
+      log.writeln('native lib: ${ping?['ok'] == true ? 'OK' : 'FAIL'}'
+          '${ping?['error'] != null ? ' (${ping!['error']})' : ''}');
+      log.writeln('cores: ${ping?['cores']} · loaded: ${ping?['loaded']}'
+          ' · loadedPath: ${ping?['loadedPath']}');
+    } catch (e) {
+      log.writeln('native lib: FAIL ($e)');
+      return log.toString();
+    }
+    final file = await _resolveModel(modelName);
+    if (file == null) {
+      log.writeln('model file: PAAWA JAY NAI ($modelName)');
+      final models = await listModels().catchError((_) => <GgufModelInfo>[]);
+      log.writeln('disk e model: '
+          '${models.map((m) => '${m.name} (${(m.bytes / 1048576).round()} MB)').join(', ')}');
+      return log.toString();
+    }
+    final info = await describeModel(file);
+    log.writeln('model: ${info.name}');
+    log.writeln('path: ${info.path}');
+    log.writeln('size: ${(info.bytes / 1048576).toStringAsFixed(0)} MB · '
+        'arch: ${info.arch} · quant: ${info.quant} · '
+        'params: ${info.params} · trained ctx: ${info.contextLength}');
+    final sw = Stopwatch()..start();
+    try {
+      await load(modelName);
+      log.writeln('load: OK (${sw.elapsedMilliseconds} ms, '
+          'ctx ${sampling.contextSize})');
+    } catch (e) {
+      log.writeln('load: FAIL (${sw.elapsedMilliseconds} ms)\n$e');
+      return log.toString();
+    }
+    sw.reset();
+    final out = StringBuffer();
+    try {
+      final stats = await generate(
+        [
+          {'role': 'system', 'content': 'Choto kore answer dao.'},
+          {'role': 'user', 'content': 'Hi, ek line e bolo tumi ke.'},
+        ],
+        maxTokens: 32,
+        onToken: out.write,
+        onProgress: (line) => log.writeln(line),
+      );
+      log.writeln('generate: OK (${sw.elapsedMilliseconds} ms, '
+          'prompt ${stats['prompt_tokens']} token, '
+          '${stats['tokens']} token, ${stats['tok_s']} tok/s)');
+      log.writeln('answer: ${out.toString().trim()}');
+    } catch (e) {
+      log.writeln('generate: FAIL (${sw.elapsedMilliseconds} ms)\n$e');
+    }
+    return log.toString();
   }
 
   Future<void> unload() async {
@@ -292,6 +372,7 @@ class GgufEngine {
     int maxTokens = 1024,
     GgufSampling? withSampling,
     void Function(String piece)? onToken,
+    void Function(String line)? onProgress,
   }) async {
     if (_generating) {
       throw ProviderException('GGUF generation cholche, ektu wait koro.');
@@ -300,9 +381,19 @@ class GgufEngine {
     final s = withSampling ?? sampling;
     StreamSubscription<dynamic>? sub;
     try {
-      if (onToken != null) {
+      if (onToken != null || onProgress != null) {
         sub = _stream.receiveBroadcastStream().listen((event) {
-          if (event is String && event.isNotEmpty) onToken(event);
+          if (event is! String || event.isEmpty) return;
+          if (onToken == null && !event.startsWith('\u0001PROMPT:')) {
+            return;
+          }
+          // Native prompt-progress marker, token na.
+          if (event.startsWith('\u0001PROMPT:')) {
+            onProgress?.call(
+                'Prompt porche ${event.substring(8)} token…');
+            return;
+          }
+          onToken(event);
         });
       }
       final out = await _native.invokeMethod<String>('generate', {

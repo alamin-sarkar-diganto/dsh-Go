@@ -11,8 +11,13 @@ import java.util.concurrent.Executors
 /// in-process with mmap, no Ubuntu/PRoot. Channel lite_agent/llama,
 /// token stream on lite_agent/llama_stream.
 object LlamaNative {
-    init {
+    /// Non-null when liblite_llama.so failed to load (real reason,
+    /// shown in the GGUF test log instead of a silent crash).
+    val loadError: String? = try {
         System.loadLibrary("lite_llama")
+        null
+    } catch (e: Throwable) {
+        "${e.javaClass.simpleName}: ${e.message}"
     }
 
     interface TokenCallback {
@@ -57,7 +62,8 @@ class LlamaHandler(private val activity: Activity) {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "ping" -> result.success(mapOf(
-                        "ok" to true,
+                        "ok" to (LlamaNative.loadError == null),
+                        "error" to LlamaNative.loadError,
                         "cores" to Runtime.getRuntime().availableProcessors(),
                         "loaded" to runCatching { LlamaNative.nativeIsLoaded() }
                             .getOrDefault(false),
@@ -70,7 +76,10 @@ class LlamaHandler(private val activity: Activity) {
                         val threads = call.argument<Int>("threads") ?: 0
                         worker.execute {
                             val out = try {
-                                if (!File(path).exists()) {
+                                if (LlamaNative.loadError != null) {
+                                    "ERROR: native lib load hoy nai: " +
+                                        LlamaNative.loadError
+                                } else if (!File(path).exists()) {
                                     "ERROR: model file nai: $path"
                                 } else {
                                     LlamaNative.nativeLoad(
@@ -105,7 +114,10 @@ class LlamaHandler(private val activity: Activity) {
                             ?: 1.1).toFloat()
                         worker.execute {
                             val out = try {
-                                LlamaNative.nativeGenerate(
+                                if (LlamaNative.loadError != null) {
+                                    "ERROR: native lib load hoy nai: " +
+                                        LlamaNative.loadError
+                                } else LlamaNative.nativeGenerate(
                                     roles, contents, maxTokens, temp, topP,
                                     topK, repeat,
                                     object : LlamaNative.TokenCallback {

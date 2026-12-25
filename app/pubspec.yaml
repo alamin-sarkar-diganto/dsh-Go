@@ -1,7 +1,7 @@
 name: lite_agent
 description: "Lite Agent — Gemini coding agent that builds Android APKs via GitHub Actions. UI based on DSH Go (AGPL-3.0)."
 publish_to: 'none'
-version: 1.8.1+16
+version: 1.8.2+17
 
 environment:
   sdk: ^3.13.4
