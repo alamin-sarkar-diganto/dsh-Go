@@ -334,10 +334,10 @@ class _State extends State<LiteIdePage> {
             actions: [
               TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Cancel')),
+                  child: const Text('Bad dao')),
               FilledButton(
                   onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-                  child: const Text('OK')),
+                  child: const Text('Banaw')),
             ],
           );
         },
@@ -345,7 +345,7 @@ class _State extends State<LiteIdePage> {
 
   Future<void> _create(bool folder) async {
     final path = await _prompt(
-        folder ? 'New folder' : 'New file', 'path/name${folder ? '' : '.dart'}');
+        folder ? 'Notun folder' : 'Notun file', 'path/name${folder ? '' : '.dart'}');
     if (path == null || path.isEmpty) return;
     await widget.writeFile(folder ? '$path/.gitkeep' : path, '');
     await _refresh();
@@ -435,57 +435,36 @@ class _State extends State<LiteIdePage> {
       title: widget.title,
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-            child: Row(
+          SizedBox(
+            height: 52,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               children: [
-                IconButton(
-                  icon: const Icon(Icons.note_add_outlined),
-                  tooltip: 'New file',
-                  onPressed: () => _create(false),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.create_new_folder_outlined),
-                  tooltip: 'New folder',
-                  onPressed: () => _create(true),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.refresh),
-                  tooltip: 'Refresh',
-                  onPressed: _refresh,
-                ),
-                const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.manage_search),
-                  tooltip: 'Search in files',
-                  onPressed: _searchInFiles,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.view_sidebar_outlined),
-                  tooltip: 'Minimap',
-                  onPressed: () =>
-                      setState(() => _showMinimap = !_showMinimap),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.search),
-                  tooltip: 'Find / replace',
-                  onPressed: () => setState(() => _showFind = !_showFind),
-                ),
-                IconButton(
-                  icon: Icon(_preview ? Icons.code : Icons.preview_outlined),
-                  tooltip: 'Preview',
-                  onPressed: tab == null
-                      ? null
-                      : () => setState(() => _preview = !_preview),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.play_arrow),
-                  tooltip: 'Run via Linux',
-                  onPressed: tab == null ? null : _run,
-                ),
-                FilledButton(
-                  onPressed: tab != null && tab.dirty ? _save : null,
-                  child: const Text('Save'),
+                _toolChip(Icons.note_add_outlined, 'Notun file',
+                    () => _create(false)),
+                _toolChip(Icons.create_new_folder_outlined, 'Folder',
+                    () => _create(true)),
+                _toolChip(Icons.refresh, 'Refresh', _refresh),
+                _toolChip(Icons.manage_search, 'Search', _searchInFiles),
+                _toolChip(Icons.search, 'Find',
+                    () => setState(() => _showFind = !_showFind)),
+                _toolChip(
+                    _preview ? Icons.code : Icons.preview_outlined,
+                    _preview ? 'Code' : 'Preview',
+                    tab == null
+                        ? null
+                        : () => setState(() => _preview = !_preview)),
+                _toolChip(Icons.play_arrow, 'Run', tab == null ? null : _run),
+                Padding(
+                  padding: const EdgeInsets.only(left: 2),
+                  child: FilledButton.icon(
+                    onPressed: tab != null && tab.dirty ? _save : null,
+                    icon: const Icon(Icons.save_outlined, size: 16),
+                    label: Text(tab != null && tab.dirty
+                        ? 'Save •'
+                        : 'Save'),
+                  ),
                 ),
               ],
             ),
@@ -496,7 +475,7 @@ class _State extends State<LiteIdePage> {
               actions: [
                 TextButton(
                   onPressed: () => setState(() => _diffBanner = null),
-                  child: const Text('OK'),
+                  child: const Text('Banaw'),
                 ),
               ],
             ),
@@ -532,7 +511,7 @@ class _State extends State<LiteIdePage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SizedBox(
-                  width: 168,
+                  width: 190,
                   child: _loading
                       ? const Center(child: CircularProgressIndicator())
                       : _error != null
@@ -540,8 +519,23 @@ class _State extends State<LiteIdePage> {
                               padding: const EdgeInsets.all(12),
                               child: Text(_error!),
                             )
-                          : ListView(
+                          : _entries.isEmpty
+                              ? _emptyTree(context)
+                              : ListView(
                               children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                      12, 8, 12, 6),
+                                  child: Text(
+                                    'Files · ${_entries.where((e) => !e.isDir).length} ta',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelMedium
+                                        ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                            color: scheme.onSurfaceVariant),
+                                  ),
+                                ),
                                 for (final dir in dirs)
                                   if (_visible(dir))
                                     _treeRow(
@@ -561,7 +555,9 @@ class _State extends State<LiteIdePage> {
                                     _treeRow(
                                       label: '${entry.path.split('/').last}${_gitStatus.containsKey(entry.path) ? ' ●' : ''}',
                                       depth: entry.path.split('/').length - 1,
-                                      icon: Icons.insert_drive_file_outlined,
+                                      icon: _fileIcon(entry.path),
+                                      iconColor: _fileColor(entry.path, scheme),
+                                      trailing: _sizeLabel(entry.size),
                                       selected: tab?.path == entry.path,
                                       onTap: () => _open(entry.path),
                                       onLongPress: () =>
@@ -602,8 +598,7 @@ class _State extends State<LiteIdePage> {
                         ),
                       Expanded(
                         child: tab == null
-                            ? const Center(
-                                child: Text('File select koro tree theke'))
+                            ? _emptyEditor(context)
                             : _preview
                                 ? _previewView(tab)
                                 : _editor(tab, scheme),
@@ -633,6 +628,100 @@ class _State extends State<LiteIdePage> {
     );
   }
 
+
+  Widget _toolChip(IconData icon, String label, VoidCallback? onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ActionChip(
+        avatar: Icon(icon, size: 16),
+        label: Text(label),
+        onPressed: onTap,
+      ),
+    );
+  }
+
+  IconData _fileIcon(String path) {
+    final ext = path.split('.').last.toLowerCase();
+    return switch (ext) {
+      'dart' || 'kt' || 'java' || 'py' || 'js' || 'ts' || 'sh' =>
+        Icons.code,
+      'json' || 'yaml' || 'yml' || 'toml' || 'xml' =>
+        Icons.data_object_outlined,
+      'md' || 'txt' => Icons.description_outlined,
+      'png' || 'jpg' || 'jpeg' || 'gif' || 'webp' => Icons.image_outlined,
+      'zip' => Icons.folder_zip_outlined,
+      _ => Icons.insert_drive_file_outlined,
+    };
+  }
+
+  Color _fileColor(String path, ColorScheme scheme) {
+    final ext = path.split('.').last.toLowerCase();
+    return switch (ext) {
+      'dart' => Colors.lightBlue,
+      'kt' || 'java' => Colors.deepPurpleAccent,
+      'py' => Colors.amber,
+      'js' || 'ts' => Colors.yellow,
+      'md' => scheme.primary,
+      'png' || 'jpg' || 'jpeg' => Colors.green,
+      _ => scheme.onSurfaceVariant,
+    };
+  }
+
+  String _sizeLabel(int bytes) => bytes >= 1024 * 1024
+      ? '${(bytes / 1048576).toStringAsFixed(1)}M'
+      : bytes >= 1024
+          ? '${(bytes / 1024).toStringAsFixed(0)}K'
+          : '$bytes';
+
+  Widget _emptyTree(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.folder_open_outlined,
+              size: 34, color: scheme.onSurfaceVariant),
+          const SizedBox(height: 10),
+          const Text('Ekhono kono file nai',
+              style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text('Notun file banaw, ba agent ke bolo banate.',
+              style: TextStyle(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () => _create(false),
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Notun file'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyEditor(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.code, size: 44, color: scheme.onSurfaceVariant),
+            const SizedBox(height: 12),
+            const Text('File select koro',
+                style: TextStyle(
+                    fontSize: 17, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text('Bam diker tree theke file chap dile ekhane khulbe.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _treeRow({
     required String label,
     required int depth,
@@ -640,23 +729,43 @@ class _State extends State<LiteIdePage> {
     required VoidCallback onTap,
     VoidCallback? onLongPress,
     bool selected = false,
+    Color? iconColor,
+    String? trailing,
   }) {
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
       child: Container(
-        color: selected
-            ? Theme.of(context).colorScheme.primaryContainer
-            : null,
-        padding: EdgeInsets.fromLTRB(8.0 + depth * 14, 7, 8, 7),
+        margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(
+          color: selected
+              ? Theme.of(context).colorScheme.primaryContainer
+              : null,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        padding: EdgeInsets.fromLTRB(8.0 + depth * 14, 8, 8, 8),
         child: Row(
           children: [
-            Icon(icon, size: 16),
-            const SizedBox(width: 6),
+            Icon(icon,
+                size: 17,
+                color: iconColor ??
+                    Theme.of(context).colorScheme.onSurfaceVariant),
+            const SizedBox(width: 7),
             Expanded(
               child: Text(label,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontWeight:
+                          selected ? FontWeight.w700 : FontWeight.w500)),
             ),
+            if (trailing != null)
+              Text(trailing,
+                  style: TextStyle(
+                      fontSize: 10,
+                      color: Theme.of(context)
+                          .colorScheme
+                          .onSurfaceVariant)),
           ],
         ),
       ),

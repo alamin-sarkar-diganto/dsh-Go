@@ -562,7 +562,9 @@ class LinuxEnv {
   /// (default /root/workspace); a missing cwd falls back there in the
   /// shell wrapper instead of failing the whole run.
   Future<Map<String, dynamic>> runCommand(String command,
-      {int timeoutSec = 120, String cwd = '/root/workspace'}) async {
+      {int timeoutSec = 120,
+      String cwd = '/root/workspace',
+      String? jobId}) async {
     final rootfs = await rootfsDir();
     final safeCwd = cwd.startsWith('/') && !cwd.contains('..')
         ? cwd
@@ -574,6 +576,7 @@ class LinuxEnv {
           'cd $quoted 2>/dev/null || cd /root/workspace; $command',
       'timeoutSec': timeoutSec.clamp(1, 1800),
       'cwd': safeCwd,
+      if (jobId != null) 'jobId': jobId,
     });
     final result = raw ?? {'exitCode': -1, 'output': 'No result from native side'};
     var output = '${result['output'] ?? ''}';
@@ -658,6 +661,63 @@ class LinuxEnv {
     ),
   };
 
+  /// Pack jobs user Stop chap dise — installPack majhkhane check kore.
+  static final _stoppedPacks = <String>{};
+
+  /// Ekta pack download/install thamaw (native process kill).
+  Future<void> stopPack(String packId) async {
+    _stoppedPacks.add(packId);
+    try {
+      await _channel.invokeMethod('stopRun', {'jobId': 'pack-$packId'});
+    } catch (_) {}
+  }
+
+  bool _packStopped(String packId) => _stoppedPacks.contains(packId);
+
+  /// Kon pack installed ache (check command diye).
+  Future<Map<String, bool>> packInstalled() async {
+    final checks = packagePacks.entries
+        .map((e) => 'if ${e.value.check} >/dev/null 2>&1; '
+            'then echo ${e.key}:1; else echo ${e.key}:0; fi')
+        .join('; ');
+    try {
+      final r = await runCommand(checks, timeoutSec: 120);
+      final out = <String, bool>{};
+      for (final line in '${r['output']}'.split('\n')) {
+        final parts = line.trim().split(':');
+        if (parts.length == 2) out[parts[0]] = parts[1] == '1';
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Installed pack delete/remove (apt remove + autoremove).
+  /// Android pack e SDK/Gradle folder o soray.
+  Future<Map<String, dynamic>> deletePack(String packId,
+      {void Function(String line)? onLog}) async {
+    final pack = packagePacks[packId];
+    if (pack == null) {
+      return {'exitCode': -1, 'output': 'Unknown package pack: $packId'};
+    }
+    onLog?.call('${pack.label} delete hocche…');
+    final extra = packId == 'android'
+        ? 'rm -rf /opt/android-sdk /opt/gradle-8.9 '
+            '/usr/local/bin/gradle; '
+        : '';
+    final script = 'export DEBIAN_FRONTEND=noninteractive; '
+        'exec 9>/tmp/lite-apt.lock; flock 9; '
+        '$extra'
+        'apt-get remove -y ${pack.packages} 2>&1 | tail -20; '
+        'apt-get autoremove -y >/dev/null 2>&1; '
+        'rm -rf /var/cache/lite-packs/$packId; echo DELETE_DONE';
+    final r = await runCommand(script,
+        timeoutSec: 900, jobId: 'pack-$packId');
+    onLog?.call('${pack.label} delete sesh (exit ${r['exitCode']})');
+    return r;
+  }
+
   Future<Map<String, dynamic>> installPack(String packId,
       {void Function(String line)? onLog,
       void Function(PackProgress progress)? onProgress}) async {
@@ -671,6 +731,7 @@ class LinuxEnv {
       onLog?.call(line);
     }
 
+    _stoppedPacks.remove(packId);
     await _channel.invokeMethod('setForeground', {'on': true});
     try {
       await note('Installing ${pack.label} (${pack.packages}) — '
@@ -679,18 +740,23 @@ class LinuxEnv {
       // can show real %/speed/ETA instead of a blind spinner.
       var totalBytes = 0;
       var totalPackages = 0;
+      final debUrls = <({String url, String file})>[];
       try {
         final uris = await runCommand(
             'export DEBIAN_FRONTEND=noninteractive; '
+            'exec 9>/tmp/lite-apt.lock; flock 9; '
             'dpkg --configure -a; apt-get update >/dev/null 2>&1; '
             'apt-get install -y --no-install-recommends --print-uris '
             '${pack.packages} 2>/dev/null',
-            timeoutSec: 600);
+            timeoutSec: 600,
+            jobId: 'pack-$packId');
         for (final line in '${uris['output']}'.split('\n')) {
-          final m = RegExp(r"^'[^']+' \S+ (\d+) ").firstMatch(line.trim());
+          final m = RegExp(r"^'([^']+)' (\S+) (\d+) ")
+              .firstMatch(line.trim());
           if (m != null) {
-            totalBytes += int.tryParse(m.group(1)!) ?? 0;
+            totalBytes += int.tryParse(m.group(3)!) ?? 0;
             totalPackages++;
+            debUrls.add((url: m.group(1)!, file: m.group(2)!));
           }
         }
       } catch (_) {}
@@ -699,7 +765,7 @@ class LinuxEnv {
           : 'Download size unknown — progress will be estimated');
       final watch = Stopwatch()..start();
       final rootfs = await rootfsDir();
-      final aptLog = File('${rootfs.path}/var/log/lite-pack.log');
+      final aptLog = File('${rootfs.path}/var/log/lite-pack-$packId.log');
       var lastDownloaded = 0;
       var lastAt = DateTime.now();
       var smoothSpeed = 0.0;
@@ -707,8 +773,8 @@ class LinuxEnv {
       if (onProgress != null) {
         poll = Timer.periodic(const Duration(milliseconds: 700), (_) async {
           try {
-            if (!await aptLog.exists()) return;
-            final text = await aptLog.readAsString();
+            final text =
+                await aptLog.exists() ? await aptLog.readAsString() : '';
             var prog = parseAptProgress(text,
                 totalBytes: totalBytes,
                 totalPackages: totalPackages,
@@ -722,6 +788,41 @@ class LinuxEnv {
                   smoothSpeed == 0 ? inst : smoothSpeed * 0.6 + inst * 0.4;
               lastDownloaded = prog.downloadedBytes;
               lastAt = now;
+            }
+            // Parallel download phase: cache folder er size-i
+            // downloaded bytes (curl silent thake).
+            var cacheBytes = 0;
+            try {
+              final cacheDir = Directory(
+                  '${rootfs.path}/var/cache/lite-packs/$packId');
+              if (await cacheDir.exists()) {
+                await for (final e in cacheDir.list()) {
+                  if (e is File) cacheBytes += await e.length();
+                }
+              }
+            } catch (_) {}
+            if (cacheBytes > prog.downloadedBytes &&
+                prog.stage != 'unpack' &&
+                prog.stage != 'setup') {
+              prog = PackProgress(
+                stage: 'download',
+                percent: totalBytes > 0
+                    ? (cacheBytes / totalBytes).clamp(0, 1) * 0.7
+                    : null,
+                downloadedBytes: cacheBytes,
+                totalBytes: totalBytes,
+                elapsedSec: watch.elapsed.inSeconds,
+                detail: '${pack.label} download hocche…',
+              );
+              final now2 = DateTime.now();
+              final dt2 = now2.difference(lastAt).inMilliseconds;
+              if (dt2 >= 700 && cacheBytes > lastDownloaded) {
+                final inst = (cacheBytes - lastDownloaded) * 1000 / dt2;
+                smoothSpeed =
+                    smoothSpeed == 0 ? inst : smoothSpeed * 0.6 + inst * 0.4;
+                lastDownloaded = cacheBytes;
+                lastAt = now2;
+              }
             }
             final speed = prog.speedBps > 0 ? prog.speedBps : smoothSpeed;
             onProgress(PackProgress(
@@ -744,8 +845,36 @@ class LinuxEnv {
       // failing every pack with exit 100. Retry the whole pack
       // once after a repair pass if it still fails.
       Future<Map<String, dynamic>> attempt() async {
+        if (_packStopped(packId)) {
+          return {'exitCode': -2, 'output': 'User stop koreche'};
+        }
+        if (packId != 'android' && debUrls.isNotEmpty) {
+          // Download phase: prottek pack alada cache e parallel
+          // download (multi download), dpkg lock lage na.
+          final cache = '/var/cache/lite-packs/$packId';
+          final dl = StringBuffer(
+              'mkdir -p $cache; cd $cache; ');
+          for (final d in debUrls) {
+            dl.write("curl -L -C - -o '${d.file}' '${d.url}' "
+                '>/dev/null 2>&1 || wget -q -c -O '
+                "'${d.file}' '${d.url}'; ");
+          }
+          dl.write('echo DOWNLOAD_DONE; ls | wc -l');
+          await note('${pack.label} download hocche '
+              '(${formatBytes(totalBytes)})…');
+          final dlResult = await runCommand(dl.toString(),
+              timeoutSec: 1800, jobId: 'pack-$packId');
+          if (_packStopped(packId)) {
+            return {'exitCode': -2, 'output': 'User stop koreche'};
+          }
+          if (!'${dlResult['output']}'.contains('DOWNLOAD_DONE')) {
+            await note('${pack.label} parallel download fail, '
+                'apt diye try kortesi…');
+          }
+        }
         if (packId == 'android') {
           final script = 'export DEBIAN_FRONTEND=noninteractive; '
+              'exec 9>/tmp/lite-apt.lock; flock 9; '
               'set -o pipefail; { '
               'dpkg --configure -a; apt-get update && '
               'apt-get install -y --no-install-recommends '
@@ -766,21 +895,29 @@ class LinuxEnv {
               'unzip -q -o /tmp/gradle.zip -d /opt && '
               'ln -sf /opt/gradle-8.9/bin/gradle /usr/local/bin/gradle && '
               'java -version && gradle --version | head -3; '
-              '} 2>&1 | tee /var/log/lite-pack.log';
-          return runCommand(script, timeoutSec: 1800);
+              '} 2>&1 | tee /var/log/lite-pack-$packId.log';
+          return runCommand(script,
+              timeoutSec: 1800, jobId: 'pack-$packId');
         }
+        // Install phase serial (dpkg lock): flock diye ekta ekta,
+        // download kora .deb cache theke boshe.
         final script = 'export DEBIAN_FRONTEND=noninteractive; '
+            'exec 9>/tmp/lite-apt.lock; flock 9; '
             'set -o pipefail; '
             '{ dpkg --configure -a; '
             'apt-get -f install -y --no-install-recommends; '
-            'apt-get update && '
-            'apt-get install -y --no-install-recommends ${pack.packages} && '
-            '${pack.check}; } 2>&1 | tee /var/log/lite-pack.log';
-        return runCommand(script, timeoutSec: 1800);
+            'apt-get install -y --no-install-recommends '
+            '-o Dir::Cache::archives=/var/cache/lite-packs/$packId '
+            '${pack.packages} || '
+            'apt-get install -y --no-install-recommends '
+            '${pack.packages}; '
+            '${pack.check}; } 2>&1 | tee /var/log/lite-pack-$packId.log';
+        return runCommand(script,
+            timeoutSec: 1800, jobId: 'pack-$packId');
       }
 
       var result = await attempt();
-      if (result['exitCode'] != 0) {
+      if (result['exitCode'] != 0 && !_packStopped(packId)) {
         await note('${pack.label} first attempt failed '
             '(exit ${result['exitCode']}) — repairing dpkg and retrying once…');
         await runCommand(
@@ -790,6 +927,10 @@ class LinuxEnv {
         result = await attempt();
       }
       poll?.cancel();
+      if (_packStopped(packId)) {
+        await note('${pack.label} stop kora hoise');
+        return {'exitCode': -2, 'output': 'User stop koreche'};
+      }
       onProgress?.call(PackProgress(
         stage: result['exitCode'] == 0 ? 'done' : 'prepare',
         percent: result['exitCode'] == 0 ? 1 : null,

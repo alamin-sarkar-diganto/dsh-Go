@@ -28,6 +28,10 @@ import java.util.concurrent.TimeUnit
  */
 class LinuxEnvHandler(private val activity: Activity) {
 
+    // Running guest jobs by id (package pack downloads) so the UI
+    // Stop button can kill exactly that process.
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, Process>()
+
     fun register(messenger: BinaryMessenger) {
         MethodChannel(messenger, "lite_agent/linux").setMethodCallHandler { call, result ->
             when (call.method) {
@@ -36,6 +40,19 @@ class LinuxEnvHandler(private val activity: Activity) {
                 "setForeground" -> {
                     setForeground(call.argument<Boolean>("on") == true)
                     result.success(true)
+                }
+                "stopRun" -> {
+                    val id = call.argument<String>("jobId") ?: ""
+                    val proc = jobs.remove(id)
+                    if (proc != null) {
+                        proc.destroy()
+                        Thread {
+                            if (!proc.waitFor(3, TimeUnit.SECONDS)) {
+                                proc.destroyForcibly()
+                            }
+                        }.start()
+                    }
+                    result.success(proc != null)
                 }
                 "extract", "run", "deleteTree", "dirSize", "startServer", "stopServer", "serverStatus" -> io(result) {
                     when (call.method) {
@@ -48,6 +65,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                             call.argument<String>("command") ?: error("command missing"),
                             (call.argument<Int>("timeoutSec") ?: 120).toLong(),
                             call.argument<String>("cwd") ?: "/root/workspace",
+                            call.argument<String>("jobId"),
                         )
                         "startServer" -> startServer(
                             call.argument<String>("rootfs") ?: error("rootfs missing"),
@@ -403,6 +421,7 @@ class LinuxEnvHandler(private val activity: Activity) {
         command: String,
         timeoutSec: Long,
         cwd: String = "/root/workspace",
+        jobId: String? = null,
     ): Map<String, Any?> {
         val nativeDir = activity.applicationInfo.nativeLibraryDir
         val proot = File(nativeDir, "libproot.so")
@@ -446,6 +465,7 @@ class LinuxEnvHandler(private val activity: Activity) {
         }
         pb.redirectErrorStream(true)
         val process = pb.start()
+        if (jobId != null) jobs[jobId] = process
         val output = StringBuilder()
         val truncatedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val reader = Thread {
@@ -462,6 +482,7 @@ class LinuxEnvHandler(private val activity: Activity) {
         reader.isDaemon = true
         reader.start()
         val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+        if (jobId != null) jobs.remove(jobId, process)
         if (!finished) {
             process.destroyForcibly()
             return mapOf(

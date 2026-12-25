@@ -20,8 +20,8 @@ import 'i18n.dart';
 
 /// Chat with the agent for one project (or the separate Playground chat):
 /// user bubbles, assistant markdown on a solid surface card (contrast on
-/// the mist/blue backdrop), expandable tool rows, approval card, live
-/// terminal strip, quick actions, attachments, voice, pet, glass composer.
+/// the mist/blue backdrop), expandable tool rows, approval card, thinking
+/// card, quick actions, attachments, voice, pet, glass composer.
 class LiteChatScreen extends StatefulWidget {
   const LiteChatScreen({
     super.key,
@@ -74,6 +74,19 @@ const _quickActions = <(String, String)>[
       'Review the current state / latest change of this project like a code reviewer: bugs, risks, missing tests. Do not edit yet.'),
 ];
 
+/// Activity line ke manush er bhashay: terminal prefix ($, >, ✓)
+/// soriye ki kortase seta. Thinking card e dekhay, terminal na.
+String liteThinkingLabel(String line) {
+  var t = line.trim();
+  for (final prefix in ['\$ ', '> ', '✓ ', '✗ ', '■ ']) {
+    if (t.startsWith(prefix)) t = t.substring(prefix.length).trim();
+  }
+  if (t == 'done') return 'Kaj sesh';
+  if (t == 'stopped by user') return 'Thamano hoise';
+  if (t.startsWith('error:')) return 'Problem: ${t.substring(6).trim()}';
+  return t;
+}
+
 class _LiteChatScreenState extends State<LiteChatScreen> {
   final _composer = TextEditingController();
   final _scroll = ScrollController();
@@ -82,7 +95,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   List<String> _activity = [];
   bool _loadingHistory = true;
   bool _running = false;
-  bool _terminalOpen = true;
+  bool _thinkingOpen = false;
   _PendingApproval? _approval;
   StreamSubscription<LiteAgentEvent>? _subscription;
   bool? _ggufLoaded;
@@ -964,7 +977,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                     ],
                   ),
                 ),
-              if (_activity.isNotEmpty || _running) _terminalStrip(context),
+              if (_activity.isNotEmpty || _running) _thinkingCard(context),
               const SizedBox(height: 8),
             ],
           ),
@@ -1029,52 +1042,96 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     );
   }
 
-  Widget _terminalStrip(BuildContext context) {
-    final colors = DshColors.of(context);
-    final lines = _terminalOpen
-        ? _activity.sublist(math.max(0, _activity.length - 6))
-        : _activity.sublist(math.max(0, _activity.length - 1));
+  /// Terminal box na — model ki bhabche/kortase setar clean card.
+  Widget _thinkingCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final steps = _activity.map(liteThinkingLabel).toList();
+    final current = steps.isEmpty
+        ? _lang.t('Bhabche…', 'Thinking…')
+        : steps.last;
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.only(top: 10),
       child: DecoratedBox(
         decoration: ShapeDecoration(
-          color: colors.codeWellBg,
-          shape: AppShape.outlined(colors.codeWellBorder, radius: AppShape.md),
+          color: scheme.surfaceContainerLow.withValues(alpha: 0.92),
+          shape: AppShape.outlined(scheme.outlineVariant,
+              radius: AppShape.lg),
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(
                 children: [
-                  Icon(AppIcons.terminal, size: 14, color: colors.codeWellFg),
-                  const SizedBox(width: 6),
+                  if (_running)
+                    SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: scheme.primary),
+                    )
+                  else
+                    Icon(Icons.check_circle_outline,
+                        size: 16, color: scheme.primary),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       _running
-                          ? _lang.t('Live kaj', 'Live activity')
-                          : _lang.t('Kaj', 'Activity'),
-                      style: AppType.monoLabel(color: colors.codeWellFg, weight: FontWeight.w600),
+                          ? _lang.t('Bhabche…', 'Thinking…')
+                          : _lang.t('Kaj sesh', 'Done'),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                          color: scheme.onSurface,
+                          fontWeight: FontWeight.w700),
                     ),
                   ),
-                  if (_running)
-                    SizedBox.square(
-                      dimension: 12,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: colors.codeWellFg),
+                  if (steps.length > 1)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                          _thinkingOpen
+                              ? Icons.expand_less
+                              : Icons.expand_more,
+                          size: 18),
+                      color: scheme.onSurfaceVariant,
+                      tooltip: _lang.t('Step gula dekho', 'Show steps'),
+                      onPressed: () =>
+                          setState(() => _thinkingOpen = !_thinkingOpen),
                     ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(_terminalOpen ? AppIcons.collapse : AppIcons.expand, size: 16),
-                    color: colors.codeWellFg,
-                    tooltip: _terminalOpen ? 'Collapse terminal' : 'Expand terminal',
-                    onPressed: () => setState(() => _terminalOpen = !_terminalOpen),
-                  ),
                 ],
               ),
-              for (final line in lines)
-                Text(line, maxLines: 2, overflow: TextOverflow.ellipsis, style: AppType.monoSmall(color: colors.codeWellFg)),
+              const SizedBox(height: 2),
+              Text(
+                current,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              if (_thinkingOpen && steps.length > 1) ...[
+                const SizedBox(height: 8),
+                for (final step in steps.sublist(
+                    math.max(0, steps.length - 7), steps.length - 1))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.check,
+                            size: 13, color: scheme.primary),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(step,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                  color: scheme.onSurfaceVariant)),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             ],
           ),
         ),

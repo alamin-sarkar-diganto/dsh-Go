@@ -276,6 +276,16 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
     jclass cb_class = env->GetObjectClass(callback);
     jmethodID on_token = env->GetMethodID(
             cb_class, "onToken", "(Ljava/lang/String;)V");
+    if (!on_token) {
+        // GetMethodID fail hole exception PENDING thake; clear na
+        // korle porer sob JNI call vange ar return e Kotlin e
+        // 'no non-static method onToken' throw hoy (v1.8.2 bug,
+        // R8 callback rename kore disilo). Clear kore clear error dao.
+        env->ExceptionClear();
+        return to_jstr(env,
+                "ERROR: token callback khuje pawa gelo na (onToken) "
+                "- app build er R8 keep rule problem");
+    }
     auto emit = [&](const std::string &piece) {
         if (!on_token || piece.empty()) return;
         jstring js = env->NewStringUTF(piece.c_str());
@@ -336,19 +346,27 @@ Java_com_diganto_liteagent_LlamaNative_nativeGenerate(
             // NewStringUTF te vanga byte dile garbled/crash.
             // Pura character na asha porjonto buffer e rakho.
             pending.append(piece, std::min<int32_t>(pn, sizeof(piece)));
-            size_t valid = 0;
-            while (valid < pending.size()) {
-                unsigned char c = pending[valid];
+            // Proper UTF-8 scan: incomplete sequence buffer e thake,
+            // invalid byte replacement char hoy (garbled text na).
+            std::string out;
+            size_t i = 0;
+            while (i < pending.size()) {
+                unsigned char c = pending[i];
                 size_t need = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2
                               : (c & 0xF0) == 0xE0 ? 3
-                              : (c & 0xF8) == 0xF0 ? 4 : 1;
-                if (valid + need > pending.size()) break;
-                valid += need;
+                              : (c & 0xF8) == 0xF0 ? 4 : 0;
+                if (need == 0) { out += "\xEF\xBF\xBD"; i++; continue; }
+                if (i + need > pending.size()) break;  // ordhek, wait
+                bool ok = true;
+                for (size_t k = 1; k < need; k++)
+                    if ((static_cast<unsigned char>(pending[i + k]) & 0xC0) != 0x80)
+                        ok = false;
+                if (!ok) { out += "\xEF\xBF\xBD"; i++; continue; }
+                out.append(pending, i, need);
+                i += need;
             }
-            if (valid > 0) {
-                emit(pending.substr(0, valid));
-                pending.erase(0, valid);
-            }
+            pending.erase(0, i);
+            if (!out.empty()) emit(out);
         }
         generated++;
         llama_batch batch = llama_batch_get_one(&tok, 1);

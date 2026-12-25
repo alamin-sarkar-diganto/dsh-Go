@@ -35,3 +35,15 @@
 -keep class io.github.ccch1mneyyy.dsh_app.phone.skydive.** { *; }
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+
+# Lite Agent native GGUF (llama.cpp JNI): native code looks the token
+# callback up by name (GetMethodID "onToken"). R8 renamed it to y0.a
+# in v1.8.2 and every generation failed with
+# 'no non-static method "Ly0;.onToken(...)"'. Keep the whole JNI
+# surface (entry points + callback) under its original names.
+-keep class com.diganto.liteagent.** { *; }
+-keep interface com.diganto.liteagent.** { *; }
+-keepclassmembers class com.diganto.liteagent.** {
+    native <methods>;
+    void onToken(java.lang.String);
+}

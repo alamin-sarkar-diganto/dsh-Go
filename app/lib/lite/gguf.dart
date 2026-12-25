@@ -73,6 +73,7 @@ class GgufEngine {
   /// Last sampling the user picked; local server + OpenCode use it.
   static GgufSampling sampling = const GgufSampling();
   static String loadedModelName = '';
+  static Map<String, dynamic> lastLoadMeta = const {};
   static HttpServer? _server;
   static bool _generating = false;
 
@@ -261,6 +262,11 @@ class GgufEngine {
       throw ProviderException(
           '$modelName load hoy nai.\n${out ?? 'native kono answer dey nai'}');
     }
+    try {
+      lastLoadMeta = jsonDecode(out) as Map<String, dynamic>;
+    } catch (_) {
+      lastLoadMeta = const {};
+    }
     loadedModelName = modelName;
     await _startLocalServer();
   }
@@ -301,6 +307,12 @@ class GgufEngine {
       await load(modelName);
       log.writeln('load: OK (${sw.elapsedMilliseconds} ms, '
           'ctx ${sampling.contextSize})');
+      if (lastLoadMeta.isNotEmpty) {
+        log.writeln('native meta: arch ${lastLoadMeta['arch']} · '
+            'params ${lastLoadMeta['params']} · '
+            'trained ctx ${lastLoadMeta['n_ctx_train']} · '
+            'desc ${lastLoadMeta['desc']}');
+      }
     } catch (e) {
       log.writeln('load: FAIL (${sw.elapsedMilliseconds} ms)\n$e');
       return log.toString();
@@ -621,9 +633,9 @@ Future<Map<String, Object?>> readGgufMetadata(File file) async {
   final raf = await file.open();
   try {
     final length = await raf.length();
-    final head = await raf.read(length < 16 * 1024 * 1024
+    final head = await raf.read(length < 32 * 1024 * 1024
         ? length
-        : 16 * 1024 * 1024);
+        : 32 * 1024 * 1024);
     return parseGgufMetadata(head);
   } finally {
     await raf.close();
@@ -725,23 +737,33 @@ Map<String, Object?> parseGgufMetadata(Uint8List bytes) {
   final tensorCount = u64();
   final kvCount = u64();
   final meta = <String, Object?>{};
-  for (var i = 0; i < kvCount; i++) {
-    final key = str();
-    final type = u32();
-    meta[key] = value(type);
+  // Header 16MB er beshi hote pare (Qwen tokenizer array boro) —
+  // majhkhane kata porle ja parse hoise tai rakho, pura metadata
+  // fele dio na (arch/ctx agei ashe, params pore).
+  try {
+    for (var i = 0; i < kvCount; i++) {
+      final key = str();
+      final type = u32();
+      meta[key] = value(type);
+    }
+  } catch (_) {
+    meta['_params'] = 0;
+    return meta;
   }
   var params = 0;
-  for (var i = 0; i < tensorCount; i++) {
-    str(); // tensor name
-    final dims = u32();
-    var count = 1;
-    for (var d = 0; d < dims; d++) {
-      count *= u64();
+  try {
+    for (var i = 0; i < tensorCount; i++) {
+      str(); // tensor name
+      final dims = u32();
+      var count = 1;
+      for (var d = 0; d < dims; d++) {
+        count *= u64();
+      }
+      u32(); // tensor type
+      u64(); // offset
+      params += count;
     }
-    u32(); // tensor type
-    u64(); // offset
-    params += count;
-  }
+  } catch (_) {}
   meta['_params'] = params;
   return meta;
 }

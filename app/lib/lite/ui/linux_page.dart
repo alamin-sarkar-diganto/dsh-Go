@@ -24,9 +24,10 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   LinuxStatus? _status;
   bool _working = false;
   String? _testOutput;
-  String? _packBusy;
-  String? _packLog;
-  PackProgress? _packProgress;
+  // Multi download: prottek pack er alada job/progress/log.
+  final _packJobs = <String, PackProgress>{};
+  final _packLogs = <String, String>{};
+  Map<String, bool> _packInstalled = const {};
   bool _opencodeBusy = false;
   bool _opencodeInstalled = false;
 
@@ -40,32 +41,31 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
     if (_opencodeBusy) return;
     setState(() {
       _opencodeBusy = true;
-      _packBusy = 'opencode';
-      _packProgress = const PackProgress();
-      _packLog = 'Downloading OpenCode v${OpenCodeEngine.version} (127.6 MB)…';
+      _packJobs['opencode'] = const PackProgress();
+      _packLogs['opencode'] = 'Downloading OpenCode v${OpenCodeEngine.version} (127.6 MB)…';
     });
     try {
       final r = await OpenCodeEngine().install(
         onProgress: (prog) {
-          if (mounted) setState(() => _packProgress = prog);
+          if (mounted) setState(() => _packJobs['opencode'] = prog);
         },
         onLog: (line) {
-          if (mounted) setState(() => _packLog = line);
+          if (mounted) setState(() => _packLogs['opencode'] = line);
         },
       );
       if (mounted) {
         setState(() {
           _opencodeInstalled = r['exitCode'] == 0;
-          _packLog = 'exit ${r['exitCode']}\n${r['output']}'.trim();
+          _packLogs['opencode'] = 'exit ${r['exitCode']}\n${r['output']}'.trim();
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _packLog = '$e');
+      if (mounted) setState(() => _packLogs['opencode'] = '$e');
     } finally {
       if (mounted) {
         setState(() {
           _opencodeBusy = false;
-          _packBusy = null;
+          _packJobs.remove('opencode');
         });
       }
       await _refresh();
@@ -76,10 +76,13 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
     try {
       final s = await _env.status();
       final oc = await OpenCodeEngine().isInstalled();
+      final installed =
+          (s.ready) ? await _env.packInstalled() : <String, bool>{};
       if (mounted) {
         setState(() {
           _status = s;
           _opencodeInstalled = oc;
+          _packInstalled = installed;
         });
       }
     } catch (e) {
@@ -124,26 +127,71 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   }
 
   Future<void> _installPack(String packId) async {
-    if (_packBusy != null) return;
+    if (_packJobs.containsKey(packId)) return;
     setState(() {
-      _packBusy = packId;
-      _packLog = 'Installing… apt under PRoot slow, koyek minute lagte pare.';
-      _packProgress = const PackProgress();
+      _packJobs[packId] = const PackProgress();
+      _packLogs[packId] =
+          'Download shuru… ek sathe aro pack o namate parba.';
     });
     try {
       final r = await _env.installPack(packId, onLog: (line) {
-        if (mounted) setState(() => _packLog = line);
+        if (mounted) setState(() => _packLogs[packId] = line);
       }, onProgress: (prog) {
-        if (mounted) setState(() => _packProgress = prog);
+        if (mounted) setState(() => _packJobs[packId] = prog);
       });
       if (mounted) {
-        setState(() => _packLog =
-            'exit ${r['exitCode']}\n${r['output']}'.trim());
+        setState(() => _packLogs[packId] = r['exitCode'] == -2
+            ? 'Stop kora hoise.'
+            : 'exit ${r['exitCode']}\n${r['output']}'.trim());
       }
     } catch (e) {
-      if (mounted) setState(() => _packLog = '$e');
+      if (mounted) setState(() => _packLogs[packId] = '$e');
     } finally {
-      if (mounted) setState(() => _packBusy = null);
+      if (mounted) setState(() => _packJobs.remove(packId));
+      await _refresh();
+    }
+  }
+
+  Future<void> _stopPack(String packId) async {
+    setState(() => _packLogs[packId] = 'Stop hocche…');
+    await _env.stopPack(packId);
+  }
+
+  Future<void> _deletePack(String packId, String label) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('$label delete korba?'),
+        content: const Text(
+            'Package gula Ubuntu theke remove hoye jabe, storage '
+            'khali hobe. Pore abar install korte parba.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Bad dao')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true || _packJobs.containsKey(packId)) return;
+    setState(() {
+      _packJobs[packId] = const PackProgress(stage: 'setup');
+      _packLogs[packId] = '$label delete hocche…';
+    });
+    try {
+      final r = await _env.deletePack(packId, onLog: (line) {
+        if (mounted) setState(() => _packLogs[packId] = line);
+      });
+      if (mounted) {
+        setState(() => _packLogs[packId] =
+            'Delete sesh (exit ${r['exitCode']})');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _packLogs[packId] = '$e');
+    } finally {
+      if (mounted) setState(() => _packJobs.remove(packId));
       await _refresh();
     }
   }
@@ -290,9 +338,10 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
             LiteSettingsSection(
               title: 'Package packs',
               footer: const Text(
-                'One-tap apt install. Honest warning: PRoot e apt slow, '
-                'prothom bar koyek minute + storage lagte pare. '
-                'Progress install log eo thake.',
+                'Ek sathe koyekta pack download korte parba, prottektar '
+                'alada progress/speed, Stop button ache. Install ekta '
+                'ekta kore boshe (dpkg lock). Installed pack Delete '
+                'kora jay. PRoot e apt slow hote pare.',
               ),
               children: [
                 LiteSettingsTile(
@@ -300,55 +349,91 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                   tint: 1,
                   title: 'OpenCode v${OpenCodeEngine.version}',
                   subtitle: _opencodeInstalled
-                      ? 'Installed — enable it in Settings > Agent Engine. OpenCode is an AI coding agent that works inside Ubuntu on the same project.'
-                      : 'AI coding agent inside Ubuntu, same project/workspace. Optional engine · 127.6 MB download · SHA-256 verified',
+                      ? 'Installed — Settings > Agent Engine e enable koro.'
+                      : 'AI coding agent Ubuntu-r vitore, same project. Optional · 127.6 MB · SHA-256 verified',
                   trailing: _opencodeBusy
                       ? const SizedBox.square(
                           dimension: 18,
                           child: CircularProgressIndicator(strokeWidth: 2))
                       : null,
                   chevron: false,
-                  onTap: _opencodeBusy || _packBusy != null
-                      ? null
-                      : _installOpenCode,
+                  onTap: _opencodeBusy ? null : _installOpenCode,
                 ),
-                for (final pack in LinuxEnv.packagePacks.entries)
+                if (_packJobs['opencode'] case final prog?)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                    child: _ProgressBlock(
+                      percent: prog.percent,
+                      stage: prog.stage,
+                      speedBps: prog.speedBps,
+                      downloadedBytes: prog.downloadedBytes,
+                      totalBytes: prog.totalBytes,
+                      elapsedSec: prog.elapsedSec,
+                      etaSec: prog.etaSec,
+                      detail: prog.detail,
+                    ),
+                  ),
+                for (final pack in LinuxEnv.packagePacks.entries) ...[
                   LiteSettingsTile(
                     icon: AppIcons.archive,
                     tint: 2,
                     title: pack.value.label,
-                    subtitle: _packBusy == pack.key
-                        ? 'Installing…'
-                        : '${pack.value.description}\n${pack.value.packages}',
-                    trailing: _packBusy == pack.key
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : null,
+                    subtitle: _packJobs.containsKey(pack.key)
+                        ? 'Download/install cholche…'
+                        : _packInstalled[pack.key] == true
+                            ? 'Installed ✓ · ${pack.value.packages}'
+                            : '${pack.value.description}\n${pack.value.packages}',
+                    trailing: _packJobs.containsKey(pack.key)
+                        ? OutlinedButton.icon(
+                            onPressed: () => _stopPack(pack.key),
+                            icon: const Icon(Icons.stop, size: 14),
+                            label: const Text('Stop'),
+                          )
+                        : _packInstalled[pack.key] == true
+                            ? IconButton(
+                                icon: const Icon(Icons.delete_outline),
+                                tooltip: 'Delete pack',
+                                onPressed: () =>
+                                    _deletePack(pack.key, pack.value.label),
+                              )
+                            : const Icon(Icons.download_outlined),
                     chevron: false,
-                    onTap: _packBusy != null
+                    onTap: _packJobs.containsKey(pack.key)
                         ? null
                         : () => _installPack(pack.key),
                   ),
-                if (_packBusy != null && _packProgress != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-                    child: _ProgressBlock(
-                      percent: _packProgress!.percent,
-                      stage: _packProgress!.stage,
-                      speedBps: _packProgress!.speedBps,
-                      downloadedBytes: _packProgress!.downloadedBytes,
-                      totalBytes: _packProgress!.totalBytes,
-                      elapsedSec: _packProgress!.elapsedSec,
-                      etaSec: _packProgress!.etaSec,
-                      detail: _packProgress!.detail,
+                  if (_packJobs[pack.key] case final prog?)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                      child: _ProgressBlock(
+                        percent: prog.percent,
+                        stage: prog.stage,
+                        speedBps: prog.speedBps,
+                        downloadedBytes: prog.downloadedBytes,
+                        totalBytes: prog.totalBytes,
+                        elapsedSec: prog.elapsedSec,
+                        etaSec: prog.etaSec,
+                        detail: prog.detail,
+                      ),
                     ),
-                  ),
-                if (_packLog case final log?)
+                  if (_packLogs[pack.key] case final log?)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                      child: SelectableText(
+                        log,
+                        maxLines: 4,
+                        style: AppType.monoSmall(
+                            color:
+                                Theme.of(context).colorScheme.onSurface),
+                      ),
+                    ),
+                ],
+                if (_packLogs['opencode'] case final log?)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                     child: SelectableText(
                       log,
+                      maxLines: 4,
                       style: AppType.monoSmall(
                           color: Theme.of(context).colorScheme.onSurface),
                     ),

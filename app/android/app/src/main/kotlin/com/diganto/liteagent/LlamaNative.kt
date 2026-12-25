@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 /// Native GGUF engine (llama.cpp JNI, PocketPal-style): model runs
 /// in-process with mmap, no Ubuntu/PRoot. Channel lite_agent/llama,
 /// token stream on lite_agent/llama_stream.
+@androidx.annotation.Keep
 object LlamaNative {
     /// Non-null when liblite_llama.so failed to load (real reason,
     /// shown in the GGUF test log instead of a silent crash).
@@ -20,15 +21,25 @@ object LlamaNative {
         "${e.javaClass.simpleName}: ${e.message}"
     }
 
+    // @Keep: JNI GetMethodID("onToken") diye khuje — R8 rename
+    // korle generation fail (v1.8.2 bug). proguard-rules eo keep ache.
+    @androidx.annotation.Keep
     interface TokenCallback {
+        @androidx.annotation.Keep
         fun onToken(piece: String)
     }
 
+    @androidx.annotation.Keep
     external fun nativeLoad(path: String, nCtx: Int, nThreads: Int): String
+    @androidx.annotation.Keep
     external fun nativeUnload()
+    @androidx.annotation.Keep
     external fun nativeIsLoaded(): Boolean
+    @androidx.annotation.Keep
     external fun nativeLoadedPath(): String
+    @androidx.annotation.Keep
     external fun nativeStop()
+    @androidx.annotation.Keep
     external fun nativeGenerate(
         roles: Array<String>,
         contents: Array<String>,
