@@ -345,13 +345,27 @@ class OpenCodeEngine {
                 ? settings.stringExtra('ggufModel',
                     fallback: preset.defaultModel)
                 : settings.providerModel(preset.id, preset.defaultModel));
-    if (providerId == 'gguf' && !await GgufEngine().isLoaded()) {
-      final name = settings.stringExtra('ggufModel');
+    // Native GGUF engine + loopback server: OpenCode ek-i
+    // 127.0.0.1:8080 baseUrl diye model pay (Ubuntu lage na
+    // model er jonno, OpenCode nije Ubuntu te chole).
+    final ggufChoice = OpenCodeModelChoice.parse(
+            settings.stringExtra('opencodeModels'))
+        .where((c) => c.provider == 'gguf')
+        .firstOrNull;
+    if (providerId == 'gguf' || ggufChoice != null) {
+      final name = ggufChoice?.model ?? settings.stringExtra('ggufModel');
       if (name.isEmpty) {
         throw ProviderException(
             'No GGUF model selected. Chat panel GGUF chip theke model '
             'load kore Use chap dao.');
       }
+      GgufEngine.configure(GgufSampling(
+        contextSize: settings.doubleExtra('ggufCtx', fallback: 2048).round(),
+        temp: settings.doubleExtra('ggufTemp', fallback: 0.7),
+        topP: settings.doubleExtra('ggufTopP', fallback: 0.9),
+        topK: settings.doubleExtra('ggufTopK', fallback: 40).round(),
+        repeatPenalty: settings.doubleExtra('ggufRepeat', fallback: 1.1),
+      ));
       onProgress?.call('Loading GGUF model $name…');
       await GgufEngine().load(name);
     }

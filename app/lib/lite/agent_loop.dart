@@ -22,6 +22,13 @@ class AssistantTextEvent extends AgentEvent {
   final String text;
 }
 
+/// Streaming assistant text so far (GGUF native, token by token).
+/// UI replaces the last assistant bubble instead of appending.
+class AssistantDeltaEvent extends AgentEvent {
+  const AssistantDeltaEvent(this.text);
+  final String text;
+}
+
 /// A tool call started. [argsSummary] is a short human-readable preview.
 class ToolStartedEvent extends AgentEvent {
   const ToolStartedEvent(this.toolName, this.argsSummary, [this.detail = '']);
@@ -88,7 +95,11 @@ class AgentSession {
   bool _running = false;
   bool _cancelled = false;
 
-  void cancel() => _cancelled = true;
+  void cancel() {
+    _cancelled = true;
+    // GGUF native generation thamaw (stop button).
+    unawaited(GgufEngine().stopGeneration());
+  }
 
   bool get isRunning => _running;
 
@@ -318,16 +329,64 @@ Code rules:
       _contents.add({'role': 'user', 'parts': parts});
 
       final String finalText;
-      if (preset.id == 'gguf' && !await GgufEngine().isLoaded()) {
+      if (preset.id == 'gguf') {
+        // Native engine (PocketPal-style): in-process llama.cpp,
+        // token streaming, stop button. Ubuntu lage na.
         final modelName = settings.stringExtra('ggufModel');
         if (modelName.isEmpty) {
           throw ProviderException(
               'No GGUF model selected. Settings > Agent Engine > GGUF, ba chat panel GGUF chip.');
         }
+        final sampling = GgufSampling(
+          contextSize:
+              settings.doubleExtra('ggufCtx', fallback: 2048).round(),
+          temp: settings.doubleExtra('ggufTemp', fallback: 0.7),
+          topP: settings.doubleExtra('ggufTopP', fallback: 0.9),
+          topK: settings.doubleExtra('ggufTopK', fallback: 40).round(),
+          repeatPenalty:
+              settings.doubleExtra('ggufRepeat', fallback: 1.1),
+        );
+        GgufEngine.configure(sampling);
         controller.add(AgentProgressEvent('Loading GGUF model $modelName…'));
         await GgufEngine().load(modelName);
-      }
-      if (!preset.nativeGemini) {
+        final messages = <Map<String, String>>[
+          {'role': 'system', 'content': await _fullSystemPrompt()},
+          for (final turn in _contents)
+            if ((turn['parts'] as List? ?? const [])
+                .any((part) => part is Map && part['text'] != null))
+              {
+                'role': turn['role'] == 'model' ? 'assistant' : 'user',
+                'content': [
+                  for (final part in (turn['parts'] as List))
+                    if (part is Map && part['text'] != null) '${part['text']}',
+                ].join('\n'),
+              },
+        ];
+        final buffer = StringBuffer();
+        final stats = await GgufEngine().generate(
+          messages,
+          maxTokens: 1024,
+          withSampling: sampling,
+          onToken: (piece) {
+            buffer.write(piece);
+            if (!controller.isClosed) {
+              controller.add(AssistantDeltaEvent(buffer.toString()));
+            }
+          },
+        );
+        finalText = buffer.toString();
+        final tokS = (stats['tok_s'] as num?)?.toDouble() ?? 0;
+        if (tokS > 0) {
+          controller.add(AgentProgressEvent(
+              'GGUF ${stats['tokens']} tokens · ${tokS.toStringAsFixed(1)} tok/s'));
+        }
+        _contents.add({
+          'role': 'model',
+          'parts': [
+            {'text': finalText}
+          ],
+        });
+      } else if (!preset.nativeGemini) {
         final client = OpenAiCompatClient(
           baseUrl: settings.providerBaseUrl(preset.id, preset.baseUrl),
           apiKey: settings.providerKey(preset.id),

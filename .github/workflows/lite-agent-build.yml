@@ -59,7 +59,7 @@ jobs:
           flutter --version
           flutter pub get
           flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log; test ${PIPESTATUS[0]} -eq 0
-          flutter test test/lite_linux_env_test.dart test/lite_v16_test.dart test/lite_v17_test.dart 2>&1 | tee /tmp/test.log; test ${PIPESTATUS[0]} -eq 0
+          flutter test test/lite_linux_env_test.dart test/lite_v16_test.dart test/lite_v17_test.dart test/lite_v18_test.dart 2>&1 | tee /tmp/test.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Decode persistent signing keystore
         env:
@@ -91,18 +91,24 @@ jobs:
 
       - name: Rename + verify
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.7.1.apk
-          ls -lh LiteAgent-v1.7.1.apk
-          sha256sum LiteAgent-v1.7.1.apk
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.7.1.apk | head -5
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner" verify --print-certs LiteAgent-v1.7.1.apk | tee /tmp/certs.log
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.8.apk
+          ls -lh LiteAgent-v1.8.apk
+          sha256sum LiteAgent-v1.8.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.8.apk | head -5
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner" verify --print-certs LiteAgent-v1.8.apk | tee /tmp/certs.log
           grep -qi "4ea678ffb9c372c2b30d34a67196aefd655a232b6679c036533a8fb05dc1cdc0" /tmp/certs.log || { echo "SIGNING CERT MISMATCH"; exit 1; }
           echo "Signing cert OK: persistent Lite Agent key"
+          unzip -l LiteAgent-v1.8.apk | grep -E "lib/arm64-v8a/liblite_llama.so" || { echo "NATIVE LLAMA LIB MISSING"; exit 1; }
+          mkdir -p /tmp/apkcheck && cd /tmp/apkcheck && unzip -o -q "$GITHUB_WORKSPACE/LiteAgent-v1.8.apk" "lib/arm64-v8a/liblite_llama.so"
+          readelf -l lib/arm64-v8a/liblite_llama.so | grep -A1 LOAD | head -20
+          readelf -lW lib/arm64-v8a/liblite_llama.so | awk '$1=="LOAD" && $NF!="0x4000" && $NF!="0x10000" {bad=1} END {exit bad}' || { echo "16KB PAGE ALIGN FAIL"; exit 1; }
+          echo "Native lib + 16KB align OK"
+          ls -lh lib/arm64-v8a/liblite_llama.so
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LiteAgent-v1.7.1.apk
-          path: LiteAgent-v1.7.1.apk
+          name: LiteAgent-v1.8.apk
+          path: LiteAgent-v1.8.apk
 
       - uses: actions/upload-artifact@v7
         if: always()

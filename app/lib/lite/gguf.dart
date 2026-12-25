@@ -1,17 +1,54 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
 import 'capabilities.dart';
 import 'linux_env.dart';
 import 'providers.dart';
 
-/// GGUF local models via llama.cpp `llama-server` inside Ubuntu.
-/// Loopback OpenAI-compatible endpoint, so it plugs into the same
-/// provider system / project chat. Honest limit (Innova 30,
-/// Unisoc T616): use small Q4 models (1-3B); expect slow tokens,
-/// big models will OOM or crawl. No GPU acceleration.
+/// One GGUF model on disk, with header metadata (PocketPal-style
+/// list: architecture, quant, params, trained context).
+typedef GgufModelInfo = ({
+  String name,
+  int bytes,
+  String quant,
+  String arch,
+  String modelName,
+  int params,
+  int contextLength,
+  String path,
+});
+
+/// Sampling + context settings (Settings > Agent Engine > GGUF).
+class GgufSampling {
+  const GgufSampling({
+    this.contextSize = 2048,
+    this.temp = 0.7,
+    this.topP = 0.9,
+    this.topK = 40,
+    this.repeatPenalty = 1.1,
+    this.threads = 0,
+  });
+  final int contextSize;
+  final double temp;
+  final double topP;
+  final int topK;
+  final double repeatPenalty;
+
+  /// 0 = auto (big cores).
+  final int threads;
+}
+
+/// GGUF local models, PocketPal-style: native llama.cpp JNI
+/// in-process with mmap — Ubuntu/PRoot lage na, je kono .gguf
+/// model try kora jay. PRoot llama-server ekhon shudhu fallback.
+/// OpenCode/Pi er jonno native engine er upre loopback
+/// OpenAI-compatible mini server (127.0.0.1:8080) chole.
 class GgufEngine {
   GgufEngine({MethodChannel? channel, LinuxEnv? linux})
       : _channel = channel ?? const MethodChannel('lite_agent/linux'),
@@ -19,6 +56,9 @@ class GgufEngine {
 
   final MethodChannel _channel;
   final LinuxEnv _linux;
+
+  static const _native = MethodChannel('lite_agent/llama');
+  static const _stream = EventChannel('lite_agent/llama_stream');
 
   static const version = 'b13710';
   static const downloadUrl =
@@ -30,104 +70,109 @@ class GgufEngine {
   static const port = 8080;
   static const baseUrl = 'http://127.0.0.1:$port/v1';
 
+  /// Last sampling the user picked; local server + OpenCode use it.
+  static GgufSampling sampling = const GgufSampling();
+  static String loadedModelName = '';
+  static HttpServer? _server;
+  static bool _generating = false;
+
+  static void configure(GgufSampling value) => sampling = value;
+
+  // ---------------------------------------------------------- dirs
+
   Future<Directory> modelsDir() async {
-    final rootfs = await _linux.rootfsDir();
-    final dir = Directory('${rootfs.path}/root/models');
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory('${docs.path}/models');
     await dir.create(recursive: true);
     return dir;
   }
 
-  Future<bool> isInstalled() async {
+  Future<Directory> _legacyDir() async {
     final rootfs = await _linux.rootfsDir();
-    if (await File('${rootfs.path}/opt/llama/llama-server').exists()) {
-      return true;
-    }
+    return Directory('${rootfs.path}/root/models');
+  }
+
+  /// Native engine built into the APK — download lage na.
+  Future<bool> isInstalled() async {
     try {
-      final r = await _linux.runCommand(
-          'test -x /opt/llama/llama-server && echo ok',
-          timeoutSec: 30);
-      return '${r['output']}'.contains('ok');
+      final r = await _native.invokeMapMethod<String, dynamic>('ping');
+      return r?['ok'] == true;
     } catch (_) {
       return false;
     }
   }
 
+  /// Kept for the old Package tile: native engine is built-in,
+  /// nothing to install. PRoot pack install is [installLinuxPack].
   Future<Map<String, dynamic>> install({
     void Function(PackProgress progress)? onProgress,
     void Function(String line)? onLog,
   }) async {
-    final watch = Stopwatch()..start();
-    final rootfs = await _linux.rootfsDir();
-    final logFile = File('${rootfs.path}/var/log/lite-llama.log');
-    final poll = onProgress == null
-        ? null
-        : Stream.periodic(const Duration(milliseconds: 700)).listen((_) async {
-            try {
-              if (!await logFile.exists()) return;
-              final text = await logFile.readAsString();
-              final matches =
-                  RegExp(r'(\d+(?:\.\d+)?)%').allMatches(text).toList();
-              final pct = matches.isEmpty
-                  ? null
-                  : (double.tryParse(matches.last.group(1)!) ?? 0) / 100;
-              onProgress(PackProgress(
-                stage: pct != null && pct >= 1 ? 'unpack' : 'download',
-                percent: pct == null ? null : pct * 0.9,
-                downloadedBytes:
-                    pct == null ? 0 : (downloadBytes * pct).round(),
-                totalBytes: downloadBytes,
-                elapsedSec: watch.elapsed.inSeconds,
-              ));
-            } catch (_) {}
-          });
-    try {
-      onLog?.call('Downloading llama.cpp $version (19.3 MB, SHA-256 verified)…');
-      final script = 'set -o pipefail; { '
-          'apt-get update >/dev/null 2>&1; '
-          'apt-get install -y --no-install-recommends curl ca-certificates tar libgomp1 >/dev/null 2>&1; '
-          'cd /tmp && curl -L --progress-bar -o llama.tar.gz $downloadUrl && '
-          'echo "$sha256  llama.tar.gz" | sha256sum -c - && '
-          'mkdir -p /opt/llama && tar -xzf llama.tar.gz -C /opt/llama --strip-components=1 && '
-          'rm -f /tmp/llama.tar.gz; '
-          'ls /opt/llama/llama-server && /opt/llama/llama-server --version; '
-          '} 2>&1 | tee /var/log/lite-llama.log';
-      final result = await _linux.runCommand(script, timeoutSec: 1800);
-      onProgress?.call(PackProgress(
-        stage: result['exitCode'] == 0 ? 'done' : 'prepare',
-        percent: result['exitCode'] == 0 ? 1 : null,
-        downloadedBytes: downloadBytes,
-        totalBytes: downloadBytes,
-        elapsedSec: watch.elapsed.inSeconds,
-      ));
-      return result;
-    } finally {
-      await poll?.cancel();
-    }
+    onLog?.call('Native llama.cpp engine APK er vitorei ache — '
+        'Ubuntu/download lage na.');
+    onProgress?.call(const PackProgress(
+        stage: 'done', percent: 1, downloadedBytes: 0, totalBytes: 0,
+        elapsedSec: 0));
+    return {'exitCode': 0, 'output': 'native built-in'};
   }
 
-  /// Model files already in the guest models dir, with size/quant.
-  Future<List<({String name, int bytes, String quant})>> listModels() async {
-    final dir = await modelsDir();
-    if (!await dir.exists()) return const [];
-    final out = <({String name, int bytes, String quant})>[];
-    await for (final entry in dir.list()) {
-      if (entry is File && entry.path.toLowerCase().endsWith('.gguf')) {
+  Future<List<GgufModelInfo>> listModels() async {
+    final seen = <String>{};
+    final out = <GgufModelInfo>[];
+    for (final dir in [await modelsDir(), await _legacyDir()]) {
+      if (!await dir.exists()) continue;
+      await for (final entry in dir.list()) {
+        if (entry is! File || !entry.path.toLowerCase().endsWith('.gguf')) {
+          continue;
+        }
         final name = entry.uri.pathSegments.last;
-        final quant = RegExp(r'(Q\d[_A-Z0-9]*|IQ\d[_A-Z0-9]*|F16|BF16)',
-                    caseSensitive: false)
-                .firstMatch(name)
-                ?.group(1)
-                ?.toUpperCase() ??
-            'unknown';
-        out.add((name: name, bytes: await entry.length(), quant: quant));
+        if (!seen.add(name)) continue;
+        out.add(await describeModel(entry));
       }
     }
     out.sort((a, b) => a.name.compareTo(b.name));
     return out;
   }
 
-  /// Picks a .gguf via SAF and copies it into the guest models dir.
-  /// Returns the model name, or null if cancelled.
+  /// Header metadata for one model file (no weights loaded).
+  static Future<GgufModelInfo> describeModel(File file) async {
+    final name = file.uri.pathSegments.last;
+    final bytes = await file.length();
+    var quant = RegExp(r'(IQ\d[_A-Z0-9]*|Q\d[_A-Z0-9]*|F16|BF16|F32)',
+                caseSensitive: false)
+            .firstMatch(name)
+            ?.group(1)
+            ?.toUpperCase() ??
+        '';
+    var arch = '';
+    var modelName = '';
+    var params = 0;
+    var contextLength = 0;
+    try {
+      final meta = await readGgufMetadata(file);
+      arch = '${meta['general.architecture'] ?? ''}';
+      modelName = '${meta['general.name'] ?? ''}';
+      params = (meta['_params'] as int?) ?? 0;
+      contextLength =
+          (meta['$arch.context_length'] as num?)?.toInt() ?? 0;
+      if (quant.isEmpty) {
+        quant = ggufFileTypeName((meta['general.file_type'] as num?)?.toInt());
+      }
+    } catch (_) {
+      // Header pora na gele filename thekei ja pai.
+    }
+    return (
+      name: name,
+      bytes: bytes,
+      quant: quant.isEmpty ? 'unknown' : quant,
+      arch: arch,
+      modelName: modelName,
+      params: params,
+      contextLength: contextLength,
+      path: file.path,
+    );
+  }
+
   Future<String?> pickAndImportModel() async {
     final picked = await NativeLite.pickFiles();
     if (picked.isEmpty) return null;
@@ -140,11 +185,13 @@ class GgufEngine {
     final target = File('${dir.path}/$name');
     final path = file['path'] as String?;
     if (path != null && await File(path).exists()) {
-      await File(path).copy(target.path);
+      if (File(path).absolute.path != target.absolute.path) {
+        await File(path).copy(target.path);
+      }
     } else {
       final uri = '${file['uri'] ?? ''}';
-      final copied =
-          await NativeLite.copyUriToCache(uri, name, maxBytes: 8 * 1024 * 1024 * 1024);
+      final copied = await NativeLite.copyUriToCache(uri, name,
+          maxBytes: 16 * 1024 * 1024 * 1024);
       if (copied == null) throw ProviderException('Could not copy model file.');
       await File(copied).copy(target.path);
       await File(copied).delete().catchError((_) => File(copied));
@@ -153,19 +200,267 @@ class GgufEngine {
   }
 
   Future<void> deleteModel(String name) async {
-    final dir = await modelsDir();
-    final file = File('${dir.path}/$name');
-    if (await file.exists()) await file.delete();
+    for (final dir in [await modelsDir(), await _legacyDir()]) {
+      final file = File('${dir.path}/$name');
+      if (await file.exists()) await file.delete();
+    }
   }
 
-  /// Guest log file; host side reads the same path under rootfs so
-  /// a load failure shows the real llama-server error, not a guess.
+  Future<File?> _resolveModel(String name) async {
+    for (final dir in [await modelsDir(), await _legacyDir()]) {
+      final file = File('${dir.path}/$name');
+      if (await file.exists() && await file.length() > 0) return file;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------- load
+
+  /// Loads [modelName] in the native engine (mmap). Je kono model
+  /// try kora jabe — RAM warning UI te, block na. Fail hole real
+  /// llama.cpp log shoho error.
+  Future<void> load(String modelName, {int? contextSize}) async {
+    final file = await _resolveModel(modelName);
+    if (file == null) {
+      throw ProviderException(
+          'Model file pawa gelo na: $modelName — file ta abar import koro.');
+    }
+    final ctx = (contextSize ?? sampling.contextSize).clamp(512, 8192).toInt();
+    String? out;
+    try {
+      out = await _native.invokeMethod<String>('load', {
+        'path': file.path,
+        'contextSize': ctx,
+        'threads': sampling.threads,
+      });
+    } on MissingPluginException {
+      // Native lib nai (purono build) — PRoot fallback.
+      return loadViaLinux(modelName, contextSize: ctx);
+    } on PlatformException catch (e) {
+      throw ProviderException('GGUF native load fail: ${e.message}');
+    }
+    if (out == null || out.startsWith('ERROR:')) {
+      throw ProviderException(
+          '$modelName load hoy nai.\n${out ?? 'native kono answer dey nai'}');
+    }
+    loadedModelName = modelName;
+    await _startLocalServer();
+  }
+
+  Future<void> unload() async {
+    await stopGeneration();
+    try {
+      await _native.invokeMethod('unload');
+    } catch (_) {}
+    loadedModelName = '';
+    await _server?.close(force: true);
+    _server = null;
+    // PRoot fallback server thakle setao bondho.
+    try {
+      await _channel.invokeMethod('stopServer');
+    } catch (_) {}
+  }
+
+  Future<bool> isLoaded() async {
+    try {
+      final r = await _native.invokeMapMethod<String, dynamic>('ping');
+      if (r?['loaded'] == true) return true;
+    } catch (_) {}
+    try {
+      final res = await http
+          .get(Uri.parse('http://127.0.0.1:$port/health'))
+          .timeout(const Duration(seconds: 2));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopGeneration() async {
+    try {
+      await _native.invokeMethod('stop');
+    } catch (_) {}
+  }
+
+  // ------------------------------------------------------ generate
+
+  /// Token-by-token streaming generation. [messages] OpenAI style
+  /// role/content; model er nijer chat template native side e.
+  /// Returns stats map (tokens, tok_s, prompt_tokens, stopped).
+  Future<Map<String, dynamic>> generate(
+    List<Map<String, String>> messages, {
+    int maxTokens = 1024,
+    GgufSampling? withSampling,
+    void Function(String piece)? onToken,
+  }) async {
+    if (_generating) {
+      throw ProviderException('GGUF generation cholche, ektu wait koro.');
+    }
+    _generating = true;
+    final s = withSampling ?? sampling;
+    StreamSubscription<dynamic>? sub;
+    try {
+      if (onToken != null) {
+        sub = _stream.receiveBroadcastStream().listen((event) {
+          if (event is String && event.isNotEmpty) onToken(event);
+        });
+      }
+      final out = await _native.invokeMethod<String>('generate', {
+        'roles': [for (final m in messages) m['role'] ?? 'user'],
+        'contents': [for (final m in messages) m['content'] ?? ''],
+        'maxTokens': maxTokens,
+        'temp': s.temp,
+        'topP': s.topP,
+        'topK': s.topK,
+        'repeatPenalty': s.repeatPenalty,
+      });
+      if (out == null || out.startsWith('ERROR:')) {
+        throw ProviderException(out ?? 'GGUF generation fail');
+      }
+      final decoded = jsonDecode(out);
+      return decoded is Map<String, dynamic> ? decoded : {};
+    } finally {
+      await sub?.cancel();
+      _generating = false;
+    }
+  }
+
+  // ------------------------------------------- local OpenAI server
+
+  /// Loopback OpenAI-compatible server over the native engine, so
+  /// OpenCode (Ubuntu vitore) ar Pi ek-i baseUrl diye model use
+  /// korte pare. PRoot shared network namespace, tai guest theke
+  /// 127.0.0.1:8080 host ei ashe.
+  Future<void> _startLocalServer() async {
+    if (_server != null) return;
+    try {
+      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    } catch (_) {
+      return; // port busy (PRoot server cholche) — setai choluk
+    }
+    _server!.listen((request) async {
+      try {
+        await _handleLocal(request);
+      } catch (e) {
+        try {
+          request.response
+            ..statusCode = 500
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'error': {'message': '$e'}}));
+          await request.response.close();
+        } catch (_) {}
+      }
+    });
+  }
+
+  Future<void> _handleLocal(HttpRequest request) async {
+    final path = request.uri.path;
+    if (path == '/health') {
+      request.response
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode({'status': 'ok'}));
+      return request.response.close();
+    }
+    if (path == '/v1/models') {
+      request.response
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode({
+          'object': 'list',
+          'data': [
+            {'id': loadedModelName, 'object': 'model'}
+          ],
+        }));
+      return request.response.close();
+    }
+    if (path != '/v1/chat/completions' || request.method != 'POST') {
+      request.response.statusCode = 404;
+      return request.response.close();
+    }
+    final body = jsonDecode(await utf8.decoder.bind(request).join())
+        as Map<String, dynamic>;
+    final messages = <Map<String, String>>[
+      for (final m in (body['messages'] as List? ?? const []))
+        if (m is Map)
+          {
+            'role': '${m['role'] ?? 'user'}',
+            'content': m['content'] is String
+                ? m['content'] as String
+                : jsonEncode(m['content'] ?? ''),
+          },
+    ];
+    final stream = body['stream'] == true;
+    final maxTokens = (body['max_tokens'] as num?)?.toInt() ?? 1024;
+    final s = GgufSampling(
+      contextSize: sampling.contextSize,
+      temp: (body['temperature'] as num?)?.toDouble() ?? sampling.temp,
+      topP: (body['top_p'] as num?)?.toDouble() ?? sampling.topP,
+      topK: sampling.topK,
+      repeatPenalty: sampling.repeatPenalty,
+      threads: sampling.threads,
+    );
+    if (stream) {
+      request.response.headers
+        ..contentType = ContentType('text', 'event-stream')
+        ..set('Cache-Control', 'no-cache');
+      final stats = await generate(messages,
+          maxTokens: maxTokens, withSampling: s, onToken: (piece) {
+        request.response.write('data: ${jsonEncode({
+              'id': 'chatcmpl-lite',
+              'object': 'chat.completion.chunk',
+              'model': loadedModelName,
+              'choices': [
+                {
+                  'index': 0,
+                  'delta': {'content': piece},
+                  'finish_reason': null,
+                }
+              ],
+            })}\n\n');
+        request.response.flush();
+      });
+      request.response.write('data: ${jsonEncode({
+            'id': 'chatcmpl-lite',
+            'object': 'chat.completion.chunk',
+            'model': loadedModelName,
+            'choices': [
+              {'index': 0, 'delta': {}, 'finish_reason': 'stop'}
+            ],
+            'usage': {
+              'prompt_tokens': stats['prompt_tokens'] ?? 0,
+              'completion_tokens': stats['tokens'] ?? 0,
+            },
+          })}\n\ndata: [DONE]\n\n');
+      return request.response.close();
+    }
+    final text = StringBuffer();
+    final stats = await generate(messages,
+        maxTokens: maxTokens, withSampling: s, onToken: text.write);
+    request.response
+      ..headers.contentType = ContentType.json
+      ..write(jsonEncode({
+        'id': 'chatcmpl-lite',
+        'object': 'chat.completion',
+        'model': loadedModelName,
+        'choices': [
+          {
+            'index': 0,
+            'message': {'role': 'assistant', 'content': text.toString()},
+            'finish_reason': 'stop',
+          }
+        ],
+        'usage': {
+          'prompt_tokens': stats['prompt_tokens'] ?? 0,
+          'completion_tokens': stats['tokens'] ?? 0,
+        },
+      }));
+    return request.response.close();
+  }
+
+  // --------------------------------------------- PRoot fallback
+
   static const logGuestPath = '/var/log/lite-gguf.log';
 
-  /// Phone-safe server args. Defaults are desktop-sized: parallel
-  /// auto = 4 slots, each with the full ctx as KV pool (3B model at
-  /// ctx 4096 ≈ 590 MB KV alone) — that OOMs/times out on Innova 30.
-  /// One slot, ctx 2048, small batch, mmap (low RAM), no warmup.
+  /// Phone-safe PRoot server args (fallback path only).
   static String serverCommand(String modelName, int contextSize, int ubatch) {
     final quoted = "'/root/models/${modelName.replaceAll("'", "'\\''")}'";
     return 'mkdir -p /var/log; : > $logGuestPath; '
@@ -193,93 +488,212 @@ class GgufEngine {
     }
   }
 
-  Future<void> _loadOnce(
-      Directory rootfs, String modelName, int contextSize, int ubatch) async {
+  /// Old PRoot llama-server load. Native engine-i default; eta
+  /// shudhu native lib na thakle fallback.
+  Future<void> loadViaLinux(String modelName,
+      {int contextSize = 2048}) async {
+    final rootfs = await _linux.rootfsDir();
+    final modelFile = File('${rootfs.path}/root/models/$modelName');
+    if (!await modelFile.exists() || await modelFile.length() == 0) {
+      throw ProviderException(
+          'Model file pawa gelo na: /root/models/$modelName');
+    }
+    if (!await File('${rootfs.path}/opt/llama/llama-server').exists()) {
+      throw ProviderException(
+          'Native engine nai ar llama pack-o install nai.');
+    }
     await _channel.invokeMethod('startServer', {
       'rootfs': rootfs.path,
-      'command': serverCommand(modelName, contextSize, ubatch),
+      'command': serverCommand(modelName, contextSize, 256),
       'env': <String, String>{},
     });
-    // PRoot + mmap page faults make first load slow; 300s ceiling,
-    // but bail as soon as the server process dies.
     for (var i = 0; i < 300; i++) {
       try {
         final res = await http
             .get(Uri.parse('http://127.0.0.1:$port/health'))
             .timeout(const Duration(seconds: 2));
-        if (res.statusCode == 200) return;
+        if (res.statusCode == 200) {
+          loadedModelName = modelName;
+          return;
+        }
       } catch (_) {}
-      if (i % 5 == 4) {
-        try {
-          final status =
-              await _channel.invokeMapMethod<String, dynamic>('serverStatus');
-          if (status != null && status['alive'] != true) {
-            final code = status['exitCode'];
-            throw ProviderException(
-                'llama-server bondho hoye gese (exit $code'
-                '${code == 137 ? ', RAM sesh/OOM kill' : ''}).\n'
-                'Log:\n${await _logTail(rootfs)}');
-          }
-        } on ProviderException {
-          rethrow;
-        } catch (_) {}
-      }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
-    await unload().catchError((_) {});
     throw ProviderException(
-        'llama-server 300s eo load hoy nai (ctx $contextSize).\n'
-        'Log:\n${await _logTail(rootfs)}');
+        'llama-server load hoy nai.\nLog:\n${await _logTail(rootfs)}');
+  }
+}
+
+/// GGUF header metadata parser (weights na porei). Returns KV map
+/// plus `_params` (tensor dims theke mot parameter).
+Future<Map<String, Object?>> readGgufMetadata(File file) async {
+  final raf = await file.open();
+  try {
+    final length = await raf.length();
+    final head = await raf.read(length < 16 * 1024 * 1024
+        ? length
+        : 16 * 1024 * 1024);
+    return parseGgufMetadata(head);
+  } finally {
+    await raf.close();
+  }
+}
+
+/// Pure parser, testable. Throws FormatException on bad magic.
+Map<String, Object?> parseGgufMetadata(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  var pos = 0;
+  int u32() {
+    final v = data.getUint32(pos, Endian.little);
+    pos += 4;
+    return v;
   }
 
-  /// Loads [modelName] in llama-server (loopback, OpenAI-compatible).
-  /// First try ctx 2048; on failure one retry at ctx 1024.
-  Future<void> load(String modelName, {int contextSize = 2048}) async {
-    final rootfs = await _linux.rootfsDir();
-    final modelFile = File('${rootfs.path}/root/models/$modelName');
-    if (!await modelFile.exists() || await modelFile.length() == 0) {
-      throw ProviderException(
-          'Model file pawa gelo na: /root/models/$modelName — '
-          'file ta abar import koro.');
+  int u64() {
+    final v = data.getUint64(pos, Endian.little);
+    pos += 8;
+    return v;
+  }
+
+  String str() {
+    final len = u64();
+    if (len < 0 || pos + len > bytes.length) {
+      throw const FormatException('gguf string overflow');
     }
-    if (!await File('${rootfs.path}/opt/llama/llama-server').exists()) {
-      throw ProviderException(
-          'llama.cpp pack install nai — Package theke GGUF/llama pack '
-          'install koro age.');
-    }
-    try {
-      await _loadOnce(rootfs, modelName, contextSize, 256);
-    } on ProviderException catch (first) {
-      final log = await _logTail(rootfs);
-      if (log.contains('cannot open shared object') ||
-          log.contains('No such file')) {
-        throw ProviderException(
-            'llama-server start-i hoy nai, pack vanga mone hocche — '
-            'Package theke llama pack abar install koro.\nLog:\n$log');
-      }
-      try {
-        await _loadOnce(rootfs, modelName, 1024, 128);
-      } on ProviderException catch (second) {
-        throw ProviderException(
-            '$modelName load hoy nai (ctx $contextSize ar 1024 duitai '
-            'fail).\nProthom try: ${first.message}\n'
-            'Ditiyo try: ${second.message}');
-      }
+    final s = utf8.decode(bytes.sublist(pos, pos + len),
+        allowMalformed: true);
+    pos += len;
+    return s;
+  }
+
+  Object? value(int type) {
+    switch (type) {
+      case 0:
+        return bytes[pos++];
+      case 1:
+        return data.getInt8(pos++);
+      case 2:
+        final v = data.getUint16(pos, Endian.little);
+        pos += 2;
+        return v;
+      case 3:
+        final v = data.getInt16(pos, Endian.little);
+        pos += 2;
+        return v;
+      case 4:
+        return u32();
+      case 5:
+        final v = data.getInt32(pos, Endian.little);
+        pos += 4;
+        return v;
+      case 6:
+        final v = data.getFloat32(pos, Endian.little);
+        pos += 4;
+        return v;
+      case 7:
+        return bytes[pos++] != 0;
+      case 8:
+        return str();
+      case 9:
+        final elemType = u32();
+        final count = u64();
+        // Boro array (tokenizer tokens) skip — shudhu count rakho.
+        for (var i = 0; i < count; i++) {
+          if (elemType == 8) {
+            pos += u64(); // string decode na kore skip
+          } else {
+            value(elemType);
+          }
+        }
+        return count;
+      case 10:
+        return u64();
+      case 11:
+        final v = data.getInt64(pos, Endian.little);
+        pos += 8;
+        return v;
+      case 12:
+        final v = data.getFloat64(pos, Endian.little);
+        pos += 8;
+        return v;
+      default:
+        throw FormatException('gguf unknown value type $type');
     }
   }
 
-  Future<void> unload() async {
-    await _channel.invokeMethod('stopServer');
+  if (bytes.length < 24 ||
+      bytes[0] != 0x47 || // G
+      bytes[1] != 0x47 ||
+      bytes[2] != 0x55 || // U
+      bytes[3] != 0x46) {
+    // F
+    throw const FormatException('not a GGUF file');
   }
-
-  Future<bool> isLoaded() async {
-    try {
-      final res = await http
-          .get(Uri.parse('http://127.0.0.1:$port/health'))
-          .timeout(const Duration(seconds: 2));
-      return res.statusCode == 200;
-    } catch (_) {
-      return false;
+  pos = 4;
+  u32(); // version
+  final tensorCount = u64();
+  final kvCount = u64();
+  final meta = <String, Object?>{};
+  for (var i = 0; i < kvCount; i++) {
+    final key = str();
+    final type = u32();
+    meta[key] = value(type);
+  }
+  var params = 0;
+  for (var i = 0; i < tensorCount; i++) {
+    str(); // tensor name
+    final dims = u32();
+    var count = 1;
+    for (var d = 0; d < dims; d++) {
+      count *= u64();
     }
+    u32(); // tensor type
+    u64(); // offset
+    params += count;
   }
+  meta['_params'] = params;
+  return meta;
+}
+
+/// general.file_type (llama_ftype) -> quant label.
+String ggufFileTypeName(int? fileType) => switch (fileType) {
+      0 => 'F32',
+      1 => 'F16',
+      2 => 'Q4_0',
+      3 => 'Q4_1',
+      7 => 'Q8_0',
+      8 => 'Q5_0',
+      9 => 'Q5_1',
+      10 => 'Q2_K',
+      11 => 'Q3_K_S',
+      12 => 'Q3_K_M',
+      13 => 'Q3_K_L',
+      14 => 'Q4_K_S',
+      15 => 'Q4_K_M',
+      16 => 'Q5_K_S',
+      17 => 'Q5_K_M',
+      18 => 'Q6_K',
+      19 => 'IQ2_XXS',
+      20 => 'IQ2_XS',
+      21 => 'Q2_K_S',
+      22 => 'IQ3_XS',
+      23 => 'IQ3_XXS',
+      24 => 'IQ1_S',
+      25 => 'IQ4_NL',
+      26 => 'IQ3_S',
+      27 => 'IQ3_M',
+      28 => 'IQ2_S',
+      29 => 'IQ2_M',
+      30 => 'IQ4_XS',
+      31 => 'IQ1_M',
+      32 => 'BF16',
+      _ => '',
+    };
+
+/// RAM estimate label: model bytes + KV cache rough. Warning only,
+/// kokhono block na — je kono model try kora jabe.
+String ggufRamEstimate(int modelBytes, int contextSize) {
+  final kvMb = contextSize * 0.04; // ~40KB/token rough 3B class
+  final totalGb = (modelBytes / (1024 * 1024 * 1024)) + kvMb / 1024;
+  return '~${totalGb.toStringAsFixed(1)} GB RAM lagte pare';
 }

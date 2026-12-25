@@ -86,6 +86,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   StreamSubscription<LiteAgentEvent>? _subscription;
   bool? _ggufLoaded;
   bool _ggufBusy = false;
+  bool _streamingAssistant = false;
   Timer? _ggufTimer;
 
   bool get _isPlayground => widget.mode == 'playground';
@@ -155,7 +156,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     try {
       await widget.onSetExtra?.call('ggufModel', name);
       await widget.onSetExtra?.call('activeProvider', 'gguf');
-      if (load && !await GgufEngine().isLoaded()) {
+      if (load) {
         await GgufEngine().load(name);
       }
       await _refreshGguf();
@@ -180,7 +181,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   Future<void> _openGgufSheet() async {
     final models = await GgufEngine()
         .listModels()
-        .catchError((_) => <({String name, int bytes, String quant})>[]);
+        .catchError((_) => <GgufModelInfo>[]);
     await _refreshGguf();
     if (!mounted) return;
     final selected = widget.settings.stringExtra('ggufModel');
@@ -251,7 +252,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                     leading: const Icon(AppIcons.model, size: 18),
                     title: Text(model.name),
                     subtitle: Text(
-                        '${LinuxEnv.formatBytes(model.bytes)} · ${model.quant}'),
+                        '${LinuxEnv.formatBytes(model.bytes)} · ${model.quant}'
+                        '${model.arch.isEmpty ? '' : ' · ${model.arch}'}'
+                        '${model.params > 0 ? ' · ${(model.params / 1e9).toStringAsFixed(1)}B' : ''}'),
                     trailing: model.name == selected
                         ? const Icon(AppIcons.done, size: 18)
                         : null,
@@ -522,9 +525,23 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     setState(() {
       switch (event) {
         case LiteAssistantText(:final text):
+          _streamingAssistant = false;
           if (text.trim().isNotEmpty) {
             _logActivity(text.trim().split('\n').first);
             _items = [..._items, LiteChatItem(kind: LiteChatKind.assistant, text: text)];
+          }
+        case LiteAssistantDelta(:final text):
+          // GGUF token streaming: ek-i bubble update hoy.
+          if (_streamingAssistant &&
+              _items.isNotEmpty &&
+              _items.last.kind == LiteChatKind.assistant) {
+            _items.last.text = text;
+          } else {
+            _streamingAssistant = true;
+            _items = [
+              ..._items,
+              LiteChatItem(kind: LiteChatKind.assistant, text: text)
+            ];
           }
         case LiteToolStarted(:final toolName, :final detail):
           _logActivity('\$ $toolName ${detail.trim()}');
@@ -562,6 +579,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
           _logActivity('error: $message');
           _items = [..._items, LiteChatItem(kind: LiteChatKind.error, text: message)];
         case LiteAgentDone(:final finalText, :final project):
+          _streamingAssistant = false;
           _logActivity('done');
           final alreadyShown = _items.any(
             (i) => i.kind == LiteChatKind.assistant && i.text.trim() == finalText.trim(),

@@ -65,6 +65,12 @@ class LiteAssistantText extends LiteAgentEvent {
   final String text;
 }
 
+/// Streaming text so far (GGUF native token by token).
+class LiteAssistantDelta extends LiteAgentEvent {
+  const LiteAssistantDelta(this.text);
+  final String text;
+}
+
 class LiteToolStarted extends LiteAgentEvent {
   const LiteToolStarted(this.toolName, this.detail, [this.fullDetail = '']);
   final String toolName;
@@ -294,6 +300,7 @@ class LiteAgentBridge {
         .map((event) {
       return switch (event) {
         AssistantTextEvent(:final text) => LiteAssistantText(text),
+        AssistantDeltaEvent(:final text) => LiteAssistantDelta(text),
         ToolStartedEvent(:final toolName, :final argsSummary, :final detail) =>
           LiteToolStarted(toolName, argsSummary, detail),
         ToolFinishedEvent(:final toolName, :final ok, :final summary) =>

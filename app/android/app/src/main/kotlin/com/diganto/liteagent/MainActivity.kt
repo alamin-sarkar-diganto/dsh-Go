@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         nativeLite = NativeLiteHandler(this)
         nativeLite.register(messenger)
         LinuxEnvHandler(this).register(messenger)
+        LlamaHandler(this).register(messenger)
 
         MethodChannel(messenger, "lite_agent/install")
             .setMethodCallHandler { call, result ->

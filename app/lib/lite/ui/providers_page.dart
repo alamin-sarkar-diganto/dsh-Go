@@ -36,7 +36,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
   bool _llamaInstalled = false;
   bool _ggufBusy = false;
   PackProgress? _ggufProgress;
-  List<({String name, int bytes, String quant})> _ggufModels = const [];
+  List<GgufModelInfo> _ggufModels = const [];
 
   @override
   void initState() {
@@ -69,7 +69,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
     final engine = GgufEngine();
     final installed = await engine.isInstalled().catchError((_) => false);
     final models = await engine.listModels().catchError(
-        (_) => <({String name, int bytes, String quant})>[]);
+        (_) => <GgufModelInfo>[]);
     if (mounted) {
       setState(() {
         _llamaInstalled = installed;
@@ -276,19 +276,18 @@ class _State extends ConsumerState<LiteProvidersPage> {
           LiteSettingsSection(
             title: 'GGUF local models',
             footer: const Text(
-              'llama.cpp phone ei chole, internet lage na. Innova 30 '
-              'er jonno choto Q4 model (1-3B) nao — boro model slow '
-              'hobe / RAM e atbe na. Tool calling choto model e durbol '
-              'hote pare.',
+              'PocketPal er moto native engine — Ubuntu lage na, je '
+              'kono .gguf model try kora jabe. Boro model slow hobe / '
+              'RAM beshi lagbe, kintu block nai.',
             ),
             children: [
               LiteSettingsTile(
                 icon: AppIcons.archive,
                 tint: 4,
                 title: _llamaInstalled
-                    ? 'llama.cpp ${GgufEngine.version} installed'
-                    : 'Install llama.cpp ${GgufEngine.version}',
-                subtitle: '19.3 MB download · SHA-256 verified',
+                    ? 'Native llama.cpp ${GgufEngine.version} ready'
+                    : 'Native engine pawa gelo na',
+                subtitle: 'APK er vitorei ache · download/Ubuntu lage na',
                 chevron: false,
                 onTap: _ggufBusy
                     ? null
@@ -372,6 +371,10 @@ class _State extends ConsumerState<LiteProvidersPage> {
                   title: model.name,
                   subtitle:
                       '${LinuxEnv.formatBytes(model.bytes)} · ${model.quant}'
+                      '${model.arch.isEmpty ? '' : ' · ${model.arch}'}'
+                      '${model.params > 0 ? ' · ${(model.params / 1e9).toStringAsFixed(1)}B params' : ''}'
+                      '${model.contextLength > 0 ? ' · ctx ${model.contextLength}' : ''}'
+                      '\n${ggufRamEstimate(model.bytes, settings.doubleExtra('ggufCtx', fallback: 2048).round())}'
                       '${settings.stringExtra('ggufModel') == model.name ? ' · selected' : ''}',
                   chevron: false,
                   onTap: () async {
@@ -384,6 +387,17 @@ class _State extends ConsumerState<LiteProvidersPage> {
                         'Selected ${model.name} — chat e gele load hobe');
                   },
                 ),
+              _ggufSlider(settings, controller, 'Context size',
+                  'ggufCtx', 2048, 512, 8192, 15, (v) => '${v.round()}'),
+              _ggufSlider(settings, controller, 'Temperature',
+                  'ggufTemp', 0.7, 0, 2, 20, (v) => v.toStringAsFixed(2)),
+              _ggufSlider(settings, controller, 'Top P', 'ggufTopP',
+                  0.9, 0.1, 1, 18, (v) => v.toStringAsFixed(2)),
+              _ggufSlider(settings, controller, 'Top K', 'ggufTopK', 40,
+                  0, 200, 40, (v) => '${v.round()}'),
+              _ggufSlider(settings, controller, 'Repeat penalty',
+                  'ggufRepeat', 1.1, 1, 2, 20,
+                  (v) => v.toStringAsFixed(2)),
               LiteSettingsSwitchTile(
                 icon: AppIcons.model,
                 tint: 3,
@@ -414,7 +428,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
                 icon: AppIcons.done,
                 tint: 2,
                 title: 'Unload GGUF model',
-                subtitle: 'llama-server bondho kore RAM chere dao',
+                subtitle: 'Native model bondho kore RAM chere dao',
                 chevron: false,
                 onTap: () async {
                   await GgufEngine().unload();
@@ -436,6 +450,35 @@ class _State extends ConsumerState<LiteProvidersPage> {
       child: ListView(
         padding: const EdgeInsets.only(top: 4, bottom: 24),
         children: [body],
+      ),
+    );
+  }
+
+
+  Widget _ggufSlider(LiteSettings settings, dynamic controller,
+      String label, String key, double fallback, double min, double max,
+      int divisions, String Function(double) format) {
+    final value = settings.doubleExtra(key, fallback: fallback)
+        .clamp(min, max)
+        .toDouble();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(child: Text(label)),
+            Text(format(value)),
+          ]),
+          Slider(
+            value: value,
+            min: min,
+            max: max,
+            divisions: divisions,
+            label: format(value),
+            onChanged: (v) => controller.setExtra(key, '$v'),
+          ),
+        ],
       ),
     );
   }

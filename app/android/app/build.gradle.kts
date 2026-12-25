@@ -25,6 +25,26 @@ android {
         versionName = flutter.versionName
     }
 
+    // Native GGUF engine: llama.cpp (pinned) built from source,
+    // statically linked into liblite_llama.so. PocketPal-style,
+    // no Ubuntu needed to run a model.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+    defaultConfig {
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+
     packaging {
         // PRoot binaries ship as jniLibs and must be extracted to
         // nativeLibraryDir so they can be exec'd as child processes.

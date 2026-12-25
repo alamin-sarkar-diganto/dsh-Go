@@ -52,7 +52,7 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
 
   /// Display names from the last fetch in this sheet, by model id.
   Map<String, String> _displayNames = const {};
-  List<({String name, int bytes, String quant})> _ggufModels = const [];
+  List<GgufModelInfo> _ggufModels = const [];
   bool _ggufLoaded = false;
   bool _ggufBusy = false;
 
@@ -82,7 +82,7 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
       final controller = ref.read(liteSettingsProvider.notifier);
       await controller.setExtra('ggufModel', name);
       await controller.setExtra('activeProvider', 'gguf');
-      if (!await GgufEngine().isLoaded()) await GgufEngine().load(name);
+      await GgufEngine().load(name);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (mounted) {
