@@ -37,6 +37,11 @@ class LinuxStatus {
     this.arm64 = false,
     this.prootPresent = false,
     this.log = '',
+    this.speedBps = 0,
+    this.downloadedBytes = 0,
+    this.totalBytes = 0,
+    this.elapsedSec = 0,
+    this.etaSec,
   });
 
   final LinuxStage stage;
@@ -52,12 +57,39 @@ class LinuxStatus {
 
   /// Tail of install.log — one screenshot shows stage + entry.
   final String log;
+  final double speedBps;
+  final int downloadedBytes;
+  final int totalBytes;
+  final int elapsedSec;
+  final int? etaSec;
 
   bool get ready => stage == LinuxStage.ready;
   bool get busy =>
       stage != LinuxStage.notInstalled &&
       stage != LinuxStage.ready &&
       stage != LinuxStage.failed;
+}
+
+/// Live package-pack progress parsed from apt output.
+class PackProgress {
+  const PackProgress({
+    this.stage = 'prepare',
+    this.percent,
+    this.speedBps = 0,
+    this.downloadedBytes = 0,
+    this.totalBytes = 0,
+    this.elapsedSec = 0,
+    this.etaSec,
+    this.detail = '',
+  });
+  final String stage; // prepare|download|unpack|setup|done
+  final double? percent; // 0..1
+  final double speedBps;
+  final int downloadedBytes;
+  final int totalBytes;
+  final int elapsedSec;
+  final int? etaSec;
+  final String detail;
 }
 
 class LinuxEnv {
@@ -219,6 +251,11 @@ class LinuxEnv {
     await base.create(recursive: true);
     final rootfs = await rootfsDir();
 
+    var dlSpeed = 0.0;
+    var dlDone = 0;
+    var dlTotal = 0;
+    var dlEtaSec = null as int?;
+    final installWatch = Stopwatch()..start();
     Future<void> report(LinuxStage stage, String message,
         {double? progress, bool persist = true}) async {
       if (persist) {
@@ -235,6 +272,11 @@ class LinuxEnv {
         arm64: ((info['abis'] as List?) ?? const []).contains('arm64-v8a'),
         prootPresent: info['prootPresent'] == true,
         log: await _logTail(base),
+        speedBps: dlSpeed,
+        downloadedBytes: dlDone,
+        totalBytes: dlTotal,
+        elapsedSec: installWatch.elapsed.inSeconds,
+        etaSec: dlEtaSec,
       ));
     }
 
@@ -259,7 +301,22 @@ class LinuxEnv {
 
       // ---- download (resumable .part)
       if (!await tar.exists()) {
+        var lastDone = 0;
+        var lastAt = DateTime.now();
         await _download(base, (done, total) {
+          final now = DateTime.now();
+          final dt = now.difference(lastAt).inMilliseconds;
+          if (dt >= 500) {
+            final inst = (done - lastDone) * 1000 / dt;
+            dlSpeed = dlSpeed == 0 ? inst : dlSpeed * 0.6 + inst * 0.4;
+            lastDone = done;
+            lastAt = now;
+          }
+          dlDone = done;
+          dlTotal = total;
+          dlEtaSec = dlSpeed > 0 && total > done
+              ? ((total - done) / dlSpeed).round()
+              : null;
           report(
             LinuxStage.download,
             'Downloading $rootfsLabel…',
@@ -405,6 +462,102 @@ class LinuxEnv {
 
   static const maxOutputChars = 60000;
 
+  static String formatBytes(num bytes) {
+    if (bytes < 1024) return '${bytes.round()} B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  static String formatSpeed(double bps) =>
+      bps <= 0 ? '—' : '${formatBytes(bps)}/s';
+
+  static String formatDuration(int sec) {
+    if (sec < 60) return '${sec}s';
+    return '${sec ~/ 60}m ${(sec % 60).toString().padLeft(2, '0')}s';
+  }
+
+  static double _parseSize(String value, String unit) {
+    final v = double.tryParse(value.replaceAll(',', '')) ?? 0;
+    return switch (unit.toLowerCase()) {
+      'kb' => v * 1000,
+      'mb' => v * 1000 * 1000,
+      'gb' => v * 1000 * 1000 * 1000,
+      'kib' => v * 1024,
+      'mib' => v * 1024 * 1024,
+      _ => v,
+    };
+  }
+
+  /// Parses apt-get output (Get:/Fetched/Progress/Unpacking/
+  /// Setting up) into stage + downloaded bytes + speed.
+  static PackProgress parseAptProgress(String output,
+      {int totalBytes = 0, int totalPackages = 0, int elapsedSec = 0}) {
+    var stage = 'prepare';
+    var downloaded = 0.0;
+    var speed = 0.0;
+    double? dpkgPercent;
+    var unpacked = 0;
+    var setup = 0;
+    var detail = '';
+    final getRe = RegExp(r'^Get:\d+ .*\[(\d+(?:\.\d+)?) (kB|MB|GB|B)\]',
+        multiLine: true);
+    for (final m in getRe.allMatches(output)) {
+      downloaded += _parseSize(m.group(1)!, m.group(2)!);
+      stage = 'download';
+    }
+    final fetched = RegExp(
+            r'Fetched ([\d.,]+) (kB|MB|GB|B) in ([\d.]+)s \(([\d.,]+) (kB|MB|GB|B)/s\)')
+        .firstMatch(output);
+    if (fetched != null) {
+      downloaded = _parseSize(fetched.group(1)!, fetched.group(2)!);
+      speed = _parseSize(fetched.group(4)!, fetched.group(5)!);
+      stage = 'unpack';
+    }
+    for (final line in output.split('\n')) {
+      if (line.startsWith('Unpacking ')) {
+        unpacked++;
+        stage = 'unpack';
+        detail = line.trim();
+      } else if (line.startsWith('Setting up ')) {
+        setup++;
+        stage = 'setup';
+        detail = line.trim();
+      } else if (line.startsWith('Get:')) {
+        detail = line.trim();
+      }
+    }
+    final prog = RegExp(r'Progress: \[\s*(\d+)%\]').allMatches(output);
+    if (prog.isNotEmpty) {
+      dpkgPercent = (int.tryParse(prog.last.group(1)!) ?? 0) / 100;
+    }
+    double? percent;
+    if (stage == 'download' && totalBytes > 0) {
+      percent = (downloaded / totalBytes).clamp(0, 1) * 0.7;
+    } else if (stage == 'unpack' || stage == 'setup') {
+      final inner = dpkgPercent ??
+          (totalPackages > 0
+              ? ((unpacked + setup) / (totalPackages * 2)).clamp(0, 1)
+              : null);
+      percent = inner == null ? 0.7 : 0.7 + inner * 0.3;
+    }
+    final eta = (speed > 0 && totalBytes > downloaded)
+        ? ((totalBytes - downloaded) / speed).round()
+        : null;
+    return PackProgress(
+      stage: stage,
+      percent: percent,
+      speedBps: speed,
+      downloadedBytes: downloaded.round(),
+      totalBytes: totalBytes,
+      elapsedSec: elapsedSec,
+      etaSec: eta,
+      detail: detail,
+    );
+  }
+
   /// Runs one command in the guest via PRoot. [cwd] is a guest path
   /// (default /root/workspace); a missing cwd falls back there in the
   /// shell wrapper instead of failing the whole run.
@@ -493,7 +646,8 @@ class LinuxEnv {
   };
 
   Future<Map<String, dynamic>> installPack(String packId,
-      {void Function(String line)? onLog}) async {
+      {void Function(String line)? onLog,
+      void Function(PackProgress progress)? onProgress}) async {
     final pack = packagePacks[packId];
     if (pack == null) {
       return {'exitCode': -1, 'output': 'Unknown package pack: $packId'};
@@ -508,11 +662,103 @@ class LinuxEnv {
     try {
       await note('Installing ${pack.label} (${pack.packages}) — '
           'apt under PRoot is slow, koyek minute lagte pare…');
-      final script = 'export DEBIAN_FRONTEND=noninteractive; '
-          'apt-get update && '
-          'apt-get install -y --no-install-recommends ${pack.packages} && '
-          '${pack.check}';
-      final result = await runCommand(script, timeoutSec: 1800);
+      // Total download size up front (apt --print-uris) so the UI
+      // can show real %/speed/ETA instead of a blind spinner.
+      var totalBytes = 0;
+      var totalPackages = 0;
+      try {
+        final uris = await runCommand(
+            'export DEBIAN_FRONTEND=noninteractive; '
+            'dpkg --configure -a; apt-get update >/dev/null 2>&1; '
+            'apt-get install -y --no-install-recommends --print-uris '
+            '${pack.packages} 2>/dev/null',
+            timeoutSec: 600);
+        for (final line in '${uris['output']}'.split('\n')) {
+          final m = RegExp(r"^'[^']+' \S+ (\d+) ").firstMatch(line.trim());
+          if (m != null) {
+            totalBytes += int.tryParse(m.group(1)!) ?? 0;
+            totalPackages++;
+          }
+        }
+      } catch (_) {}
+      await note(totalBytes > 0
+          ? 'Download size ${formatBytes(totalBytes)} · $totalPackages packages'
+          : 'Download size unknown — progress will be estimated');
+      final watch = Stopwatch()..start();
+      final rootfs = await rootfsDir();
+      final aptLog = File('${rootfs.path}/var/log/lite-pack.log');
+      var lastDownloaded = 0;
+      var lastAt = DateTime.now();
+      var smoothSpeed = 0.0;
+      Timer? poll;
+      if (onProgress != null) {
+        poll = Timer.periodic(const Duration(milliseconds: 700), (_) async {
+          try {
+            if (!await aptLog.exists()) return;
+            final text = await aptLog.readAsString();
+            var prog = parseAptProgress(text,
+                totalBytes: totalBytes,
+                totalPackages: totalPackages,
+                elapsedSec: watch.elapsed.inSeconds);
+            final now = DateTime.now();
+            final dt = now.difference(lastAt).inMilliseconds;
+            if (dt >= 700 && prog.downloadedBytes > lastDownloaded) {
+              final inst =
+                  (prog.downloadedBytes - lastDownloaded) * 1000 / dt;
+              smoothSpeed =
+                  smoothSpeed == 0 ? inst : smoothSpeed * 0.6 + inst * 0.4;
+              lastDownloaded = prog.downloadedBytes;
+              lastAt = now;
+            }
+            final speed = prog.speedBps > 0 ? prog.speedBps : smoothSpeed;
+            onProgress(PackProgress(
+              stage: prog.stage,
+              percent: prog.percent,
+              speedBps: speed,
+              downloadedBytes: prog.downloadedBytes,
+              totalBytes: totalBytes,
+              elapsedSec: watch.elapsed.inSeconds,
+              etaSec: speed > 0 && totalBytes > prog.downloadedBytes
+                  ? ((totalBytes - prog.downloadedBytes) / speed).round()
+                  : prog.etaSec,
+              detail: prog.detail,
+            ));
+          } catch (_) {}
+        });
+      }
+      // Auto-repair first: an interrupted dpkg (killed apt, old
+      // build without --link2symlink) must heal itself instead of
+      // failing every pack with exit 100. Retry the whole pack
+      // once after a repair pass if it still fails.
+      Future<Map<String, dynamic>> attempt() async {
+        final script = 'export DEBIAN_FRONTEND=noninteractive; '
+            'set -o pipefail; '
+            '{ dpkg --configure -a; '
+            'apt-get -f install -y --no-install-recommends; '
+            'apt-get update && '
+            'apt-get install -y --no-install-recommends ${pack.packages} && '
+            '${pack.check}; } 2>&1 | tee /var/log/lite-pack.log';
+        return runCommand(script, timeoutSec: 1800);
+      }
+
+      var result = await attempt();
+      if (result['exitCode'] != 0) {
+        await note('${pack.label} first attempt failed '
+            '(exit ${result['exitCode']}) — repairing dpkg and retrying once…');
+        await runCommand(
+            'export DEBIAN_FRONTEND=noninteractive; '
+            'dpkg --configure -a; apt-get -f install -y',
+            timeoutSec: 900);
+        result = await attempt();
+      }
+      poll?.cancel();
+      onProgress?.call(PackProgress(
+        stage: result['exitCode'] == 0 ? 'done' : 'prepare',
+        percent: result['exitCode'] == 0 ? 1 : null,
+        downloadedBytes: totalBytes,
+        totalBytes: totalBytes,
+        elapsedSec: watch.elapsed.inSeconds,
+      ));
       await note(result['exitCode'] == 0
           ? '${pack.label} ready: ${'${result['output']}'.trim().split('\n').last}'
           : '${pack.label} install failed (exit ${result['exitCode']})');

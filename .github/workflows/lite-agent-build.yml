@@ -60,21 +60,34 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || true
 
+      - name: Decode persistent signing keystore
+        env:
+          LITE_KEYSTORE_B64: ${{ secrets.LITE_KEYSTORE_B64 }}
+        run: |
+          test -n "$LITE_KEYSTORE_B64" || { echo "LITE_KEYSTORE_B64 secret missing"; exit 1; }
+          echo "$LITE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/lite-agent.p12"
+          chmod 600 "$RUNNER_TEMP/lite-agent.p12"
+
       - name: Build APK (arm64 release)
         working-directory: app
+        env:
+          LITE_KEYSTORE_PATH: ${{ runner.temp }}/lite-agent.p12
+          LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
+          LITE_KEY_ALIAS: ${{ secrets.LITE_KEY_ALIAS }}
+          LITE_KEY_PASSWORD: ${{ secrets.LITE_KEY_PASSWORD }}
         run: flutter build apk --release --target-platform android-arm64 2>&1 | tee /tmp/build.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Rename + verify
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.5.apk
-          ls -lh LiteAgent-v1.5.apk
-          sha256sum LiteAgent-v1.5.apk
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.5.apk | head -5
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.5.1.apk
+          ls -lh LiteAgent-v1.5.1.apk
+          sha256sum LiteAgent-v1.5.1.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.5.1.apk | head -5
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LiteAgent-v1.5.apk
-          path: LiteAgent-v1.5.apk
+          name: LiteAgent-v1.5.1.apk
+          path: LiteAgent-v1.5.1.apk
 
       - uses: actions/upload-artifact@v7
         if: always()

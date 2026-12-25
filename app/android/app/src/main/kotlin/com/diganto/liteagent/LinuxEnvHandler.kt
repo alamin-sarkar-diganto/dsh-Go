@@ -250,6 +250,13 @@ class LinuxEnvHandler(private val activity: Activity) {
                                 removeExisting(target)
                                 target.mkdirs()
                             }
+                            // mkdirs() mode is umask-masked (often 0700)
+                            // and tar dir modes were dropped entirely;
+                            // guest dirs must stay owner-writable or
+                            // dpkg/apt cannot create files under them.
+                            try {
+                                Os.chmod(target.absolutePath, (mode and 0x1FF) or 0x1C0)
+                            } catch (_: Exception) {}
                             dirs++
                         }
                         '0', '\u0000', '7' -> {
@@ -268,7 +275,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                             }
                             skipFully(input, padded - size)
                             try {
-                                Os.chmod(target.absolutePath, mode and 0x1FF)
+                                Os.chmod(target.absolutePath, (mode and 0x1FF) or 0x180)
                             } catch (_: Exception) {
                                 target.setReadable(true, false)
                                 target.setWritable(true, true)
@@ -334,6 +341,56 @@ class LinuxEnvHandler(private val activity: Activity) {
         }
     }
 
+    @Volatile private var permissionsRepaired = false
+
+    /**
+     * One-time (per process) permission repair of an existing
+     * install, so a rootfs extracted by an older build fixes
+     * itself on the next command — no delete/reinstall. Dirs get
+     * owner rwx, files owner rw (exec bits preserved); symlinks
+     * are never followed or chmodded.
+     */
+    private fun repairPermissions(rootfs: String) {
+        if (permissionsRepaired) return
+        synchronized(this) {
+            if (permissionsRepaired) return
+            val root = File(rootfs)
+            if (root.isDirectory) {
+                java.nio.file.Files.walkFileTree(
+                    root.toPath(),
+                    object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                        override fun preVisitDirectory(
+                            dir: java.nio.file.Path,
+                            attrs: java.nio.file.attribute.BasicFileAttributes,
+                        ): java.nio.file.FileVisitResult {
+                            chmodAdd(dir.toFile(), 0x1C0)
+                            return java.nio.file.FileVisitResult.CONTINUE
+                        }
+                        override fun visitFile(
+                            file: java.nio.file.Path,
+                            attrs: java.nio.file.attribute.BasicFileAttributes,
+                        ): java.nio.file.FileVisitResult {
+                            if (!attrs.isSymbolicLink) chmodAdd(file.toFile(), 0x180)
+                            return java.nio.file.FileVisitResult.CONTINUE
+                        }
+                        override fun visitFileFailed(
+                            file: java.nio.file.Path, exc: java.io.IOException,
+                        ) = java.nio.file.FileVisitResult.CONTINUE
+                    },
+                )
+            }
+            permissionsRepaired = true
+        }
+    }
+
+    private fun chmodAdd(file: File, add: Int) {
+        try {
+            val mode = Os.lstat(file.absolutePath).st_mode and 0xFFF
+            val want = mode or add
+            if (want != mode) Os.chmod(file.absolutePath, want)
+        } catch (_: Exception) {}
+    }
+
     private fun runGuest(
         rootfs: String,
         command: String,
@@ -343,11 +400,12 @@ class LinuxEnvHandler(private val activity: Activity) {
         val nativeDir = activity.applicationInfo.nativeLibraryDir
         val proot = File(nativeDir, "libproot.so")
         require(proot.exists()) { "PRoot binary missing (arm64 build required)" }
+        repairPermissions(rootfs)
         val tmp = File(activity.filesDir, "linux/proot-tmp").apply { mkdirs() }
         val workspace = File(activity.filesDir, "linux/workspace").apply { mkdirs() }
         val procStubs = File(activity.filesDir, "linux/proc-stubs")
         val args = mutableListOf(
-            proot.absolutePath, "--kill-on-exit", "-0",
+            proot.absolutePath, "--kill-on-exit", "--link2symlink", "-0",
             "-r", rootfs,
             "-b", "/dev", "-b", "/sys",
             "-b", "${workspace.absolutePath}:/root/workspace",
@@ -373,6 +431,8 @@ class LinuxEnvHandler(private val activity: Activity) {
             put("PROOT_TMP_DIR", tmp.absolutePath)
             put("LD_LIBRARY_PATH", nativeDir)
             put("HOME", "/root")
+            put("USER", "root")
+            put("LOGNAME", "root")
             put("TERM", "xterm-256color")
             put("LANG", "C.UTF-8")
             put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")

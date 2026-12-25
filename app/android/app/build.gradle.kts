@@ -31,11 +31,28 @@ android {
         }
     }
 
+    signingConfigs {
+        // Persistent Lite Agent signing key (CI secret). Every build
+        // MUST use the same key or Android refuses update-installs;
+        // the ephemeral CI debug key changed every run.
+        create("liteRelease") {
+            val ksPath = System.getenv("LITE_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("LITE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LITE_KEY_ALIAS") ?: "lite-agent"
+                keyPassword = System.getenv("LITE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Sideload build: debug signing so the APK installs without a
-            // release keystore. Not a Play Store build.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (System.getenv("LITE_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfigs.getByName("debug")
+            } else {
+                signingConfigs.getByName("liteRelease")
+            }
         }
     }
 }

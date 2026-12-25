@@ -21,6 +21,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   String? _testOutput;
   String? _packBusy;
   String? _packLog;
+  PackProgress? _packProgress;
 
   @override
   void initState() {
@@ -78,10 +79,13 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
     setState(() {
       _packBusy = packId;
       _packLog = 'Installing… apt under PRoot slow, koyek minute lagte pare.';
+      _packProgress = const PackProgress();
     });
     try {
       final r = await _env.installPack(packId, onLog: (line) {
         if (mounted) setState(() => _packLog = line);
+      }, onProgress: (prog) {
+        if (mounted) setState(() => _packProgress = prog);
       });
       if (mounted) {
         setState(() => _packLog =
@@ -158,7 +162,15 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
               if (_working || (s?.busy ?? false))
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                  child: LinearProgressIndicator(value: s?.progress),
+                  child: _ProgressBlock(
+                    percent: s?.progress,
+                    stage: s?.stage.name ?? 'install',
+                    speedBps: s?.speedBps ?? 0,
+                    downloadedBytes: s?.downloadedBytes ?? 0,
+                    totalBytes: s?.totalBytes ?? 0,
+                    elapsedSec: s?.elapsedSec ?? 0,
+                    etaSec: s?.etaSec,
+                  ),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
@@ -252,6 +264,20 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                         ? null
                         : () => _installPack(pack.key),
                   ),
+                if (_packBusy != null && _packProgress != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                    child: _ProgressBlock(
+                      percent: _packProgress!.percent,
+                      stage: _packProgress!.stage,
+                      speedBps: _packProgress!.speedBps,
+                      downloadedBytes: _packProgress!.downloadedBytes,
+                      totalBytes: _packProgress!.totalBytes,
+                      elapsedSec: _packProgress!.elapsedSec,
+                      etaSec: _packProgress!.etaSec,
+                      detail: _packProgress!.detail,
+                    ),
+                  ),
                 if (_packLog case final log?)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
@@ -330,6 +356,107 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Animated install progress: bar + % + speed + size + stage +
+/// elapsed/ETA. Indeterminate (animated) when percent is unknown.
+class _ProgressBlock extends StatelessWidget {
+  const _ProgressBlock({
+    required this.percent,
+    required this.stage,
+    required this.speedBps,
+    required this.downloadedBytes,
+    required this.totalBytes,
+    required this.elapsedSec,
+    this.etaSec,
+    this.detail = '',
+  });
+
+  final double? percent;
+  final String stage;
+  final double speedBps;
+  final int downloadedBytes;
+  final int totalBytes;
+  final int elapsedSec;
+  final int? etaSec;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final pct = percent == null ? null : (percent! * 100).clamp(0, 100);
+    final stageLabel = switch (stage) {
+      'download' => 'Downloading',
+      'unpack' => 'Unpacking',
+      'setup' => 'Setting up',
+      'prepare' => 'Preparing',
+      'done' => 'Done',
+      'extract' => 'Extracting',
+      'verify' => 'Verifying',
+      'configure' => 'Configuring',
+      'smokeTest' => 'Smoke test',
+      _ => stage,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                value: percent,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                pct == null
+                    ? '$stageLabel…'
+                    : '$stageLabel · ${pct.toStringAsFixed(0)}%',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+            Text(
+              LinuxEnv.formatSpeed(speedBps),
+              style: AppType.monoSmall(color: scheme.primary),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        TweenAnimationBuilder<double>(
+          tween: Tween(end: percent ?? 0),
+          duration: const Duration(milliseconds: 600),
+          builder: (context, value, _) => LinearProgressIndicator(
+            value: percent == null ? null : value.clamp(0, 1),
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(3),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          [
+            if (totalBytes > 0)
+              '${LinuxEnv.formatBytes(downloadedBytes)} / '
+                  '${LinuxEnv.formatBytes(totalBytes)}',
+            'elapsed ${LinuxEnv.formatDuration(elapsedSec)}',
+            if (etaSec != null) 'ETA ${LinuxEnv.formatDuration(etaSec!)}',
+          ].join(' · '),
+          style: AppType.monoSmall(color: scheme.onSurfaceVariant),
+        ),
+        if (detail.isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            detail,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppType.monoSmall(color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ],
     );
   }
 }
