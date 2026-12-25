@@ -32,6 +32,16 @@ jobs:
             git push origin HEAD:lite-agent
           fi
 
+      - name: Decode logo icons
+        run: |
+          for f in tooling-lite/logo/*.b64; do
+            base=$(basename "$f" .b64)
+            density=${base%%-*}
+            name=${base#*-}
+            mkdir -p "app/android/app/src/main/res/mipmap-$density"
+            base64 -d "$f" > "app/android/app/src/main/res/mipmap-$density/$name"
+          done
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -56,15 +66,15 @@ jobs:
 
       - name: Rename + verify
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.4.apk
-          ls -lh LiteAgent-v1.4.apk
-          sha256sum LiteAgent-v1.4.apk
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.4.apk | head -5
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.4.1.apk
+          ls -lh LiteAgent-v1.4.1.apk
+          sha256sum LiteAgent-v1.4.1.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.4.1.apk | head -5
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LiteAgent-v1.4.apk
-          path: LiteAgent-v1.4.apk
+          name: LiteAgent-v1.4.1.apk
+          path: LiteAgent-v1.4.1.apk
 
       - uses: actions/upload-artifact@v7
         if: always()

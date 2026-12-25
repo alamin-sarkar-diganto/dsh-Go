@@ -193,9 +193,30 @@ class LinuxEnvHandler(private val activity: Activity) {
 
     private fun deleteTree(path: String): Map<String, Any?> {
         val target = File(path)
-        // Only ever delete inside our own files dir.
-        val base = activity.filesDir.canonicalPath
-        require(target.canonicalPath.startsWith("$base/")) { "Refusing to delete outside app storage" }
+        // Only ever delete inside our own files dir. Compare both
+        // canonical and absolute-normalized forms: Android exposes
+        // the same dir as /data/user/0/<pkg>/files and
+        // /data/data/<pkg>/files, and canonicalization of a
+        // not-yet-existing path may keep the symlinked prefix.
+        // The one legacy exception is v1.4.0's <data>/linux tree,
+        // so Delete/Reset can clean it up after migration.
+        val filesDir = activity.filesDir
+        val allowedRoots = listOfNotNull(
+            filesDir.canonicalPath,
+            filesDir.absolutePath,
+            filesDir.parentFile?.let { File(it, "linux").canonicalPath },
+            filesDir.parentFile?.let { File(it, "linux").absolutePath },
+        ).distinct()
+        val candidates = listOf(target.canonicalPath, target.absolutePath).distinct()
+        val inside = candidates.any { candidate ->
+            allowedRoots.any { root ->
+                // Strictly below a root, or exactly the linux/ tree
+                // itself (Delete/Reset) — never filesDir itself.
+                candidate.startsWith("$root/") ||
+                    (candidate == root && root.endsWith("/linux"))
+            }
+        }
+        require(inside) { "Refusing to delete outside app storage" }
         if (target.exists()) target.deleteRecursively()
         return mapOf("ok" to true)
     }

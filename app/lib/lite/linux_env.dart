@@ -77,10 +77,37 @@ class LinuxEnv {
   bool _cancelRequested = false;
 
   Future<Directory> _base() async {
-    final docs = await getApplicationDocumentsDirectory();
-    // Native handler uses filesDir; documents dir is filesDir/app_flutter
-    // on Android, so go one level up to share the same linux/ tree.
-    final dir = Directory('${docs.parent.path}/linux');
+    // Native handler guards deletes to filesDir and binds
+    // filesDir/linux/{workspace,proot-tmp,proc-stubs}, so the Dart
+    // tree must live there too. getApplicationDocumentsDirectory()
+    // is <data>/app_flutter on Android (sibling of files/, not
+    // inside it) — deriving linux/ from it put the tree outside
+    // filesDir and every deleteTree was refused.
+    final info = await _info();
+    final filesDir = info['filesDir'] as String?;
+    final Directory dir;
+    if (filesDir != null && filesDir.isNotEmpty) {
+      dir = Directory('$filesDir/linux');
+    } else {
+      final support = await getApplicationSupportDirectory();
+      dir = Directory('${support.path}/linux');
+    }
+    // v1.4.0 wrote to the legacy <data>/linux tree; move it over so
+    // a downloaded rootfs/marker survives the fix instead of
+    // re-downloading.
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final legacy = Directory('${docs.parent.path}/linux');
+      if (legacy.path != dir.path &&
+          await legacy.exists() &&
+          !await File('${dir.path}/install.json').exists() &&
+          !await File('${dir.path}/rootfs.tar.gz').exists()) {
+        if (await dir.exists()) await dir.delete(recursive: true);
+        await legacy.rename(dir.path);
+      }
+    } catch (_) {
+      // Migration is best-effort; a fresh install still works.
+    }
     await dir.create(recursive: true);
     return dir;
   }
