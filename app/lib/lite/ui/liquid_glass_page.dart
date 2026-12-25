@@ -93,7 +93,7 @@ class LiteLiquidGlassPage extends ConsumerWidget {
                                 style: TextStyle(
                                     fontSize: 20, fontWeight: FontWeight.w700)),
                             SizedBox(height: 6),
-                            Text('Press and hold me — squish + spring bounce'),
+                            Text('Chepe dhoro — squish + spring bounce hobe'),
                           ],
                         ),
                       ),
@@ -104,11 +104,11 @@ class LiteLiquidGlassPage extends ConsumerWidget {
             ),
           ),
           LiteSettingsSection(
-            title: 'Theme',
+            title: 'Theme bachai',
             footer: const Text(
-              'Default = solid cards. Liquid Glass = glass cards over the '
-              'app backdrop. Custom Photo + Glass = your photo behind '
-              'glass cards, with blur and dim controls.',
+              'Default = solid card. Liquid Glass = pichoner rong bend hoye '
+              'dekhabe emon glass card. Custom Photo + Glass = tomar '
+              'photo pichone, glass card upore.',
             ),
             children: [
               RadioGroup<String>(
@@ -122,9 +122,9 @@ class LiteLiquidGlassPage extends ConsumerWidget {
                 child: Column(
                   children: [
               for (final (id, label, desc) in const [
-                ('default', 'Default', 'Solid cards, fastest'),
-                ('liquid', 'Liquid Glass', 'Glass cards, editable below'),
-                ('photo', 'Custom Photo + Glass', 'Your photo background behind glass'),
+                ('default', 'Default', 'Solid card, sobcheye fast'),
+                ('liquid', 'Liquid Glass', 'Glass card, niche sajate parba'),
+                ('photo', 'Nijer Photo + Glass', 'Tomar photo pichone, glass upore'),
               ])
                 RadioListTile<String>(
                   value: id,
@@ -137,10 +137,10 @@ class LiteLiquidGlassPage extends ConsumerWidget {
               LiteSettingsTile(
                 icon: Icons.photo_library_outlined,
                 tint: 2,
-                title: 'Pick background photo',
+                title: 'Background photo bachai',
                 subtitle: settings.stringExtra('liquidGlassPhoto').isEmpty
-                    ? 'No photo picked yet'
-                    : 'Photo set — pick again to change',
+                    ? 'Ekhono photo bachai hoy nai'
+                    : 'Photo set ache — bodlate abar bachai koro',
                 onTap: () async {
                   final picked = await NativeLite.pickFiles();
                   if (picked.isEmpty) return;
@@ -155,11 +155,11 @@ class LiteLiquidGlassPage extends ConsumerWidget {
                   await controller.setBoolExtra('liquidGlass', true);
                 },
               ),
-              slider('Photo blur', 'Blur applied to the background photo.',
+              slider('Photo blur', 'Background photo kotota blur hobe.',
                   settings.doubleExtra('liquidGlassPhotoBlur', fallback: 12),
                   0, 40, 'liquidGlassPhotoBlur',
                   format: (v) => v.toStringAsFixed(0)),
-              slider('Photo dim', 'Dark overlay over the photo for readable text.',
+              slider('Photo dim', 'Lekha porar jonno photo kotota kalo hobe.',
                   settings.doubleExtra('liquidGlassPhotoDim', fallback: 0.35),
                   0, 0.85, 'liquidGlassPhotoDim',
                   format: (v) => '${(v * 100).round()}%'),
@@ -168,43 +168,42 @@ class LiteLiquidGlassPage extends ConsumerWidget {
           LiteSettingsSection(
             title: 'Liquid Glass',
             footer: const Text(
-              'Real backdrop blur, translucent fill, specular border and '
-              'spring press animation on settings/project cards. Blur is '
-              'capped for smooth performance on this phone; turn it off '
-              'any time to return to solid cards.',
+              'Pichoner jinish bend hoye dekhabe (refraction), blur ar '
+              'spring press animation. Phone smooth rakhar jonno blur '
+              'limit kora; off korlei solid card fire asbe.',
             ),
             children: [
               LiteSettingsSwitchTile(
                 icon: Icons.blur_on,
                 tint: 3,
-                title: 'Enable liquid glass cards',
-                subtitle: 'Glass cards across Settings and project lists',
+                title: 'Liquid glass card chalu',
+                subtitle: 'Settings ar project list e glass card',
                 value: config.enabled,
                 onChanged: (v) => controller.setBoolExtra('liquidGlass', v),
               ),
-              slider('Blur amount', 'How frosted the glass looks (backdrop blur).',
+              slider('Blur poriman', 'Glass kotota frosted dekhabe.',
                   config.blur, 0, 30, 'liquidGlassBlur',
                   format: (v) => v.toStringAsFixed(0)),
-              slider('Transparency', 'Fill opacity. Lower = see-through glass.',
+              slider('Transparency', 'Kom mane beshi see-through glass.',
                   config.opacity, 0.1, 0.95, 'liquidGlassOpacity',
                   format: (v) => '${(v * 100).round()}%'),
-              slider('Squish intensity', 'How much the card squeezes when pressed.',
+              slider('Squish', 'Chap dile card kotota chepe jabe.',
                   config.squish, 0, 0.12, 'liquidGlassSquish',
                   format: (v) => '${(v * 100).toStringAsFixed(1)}%'),
-              slider('Spring stiffness', 'Higher = snappier bounce back.',
+              slider('Spring stiffness', 'Beshi mane taratari bounce back.',
                   config.stiffness, 80, 600, 'liquidGlassStiffness',
                   format: (v) => v.toStringAsFixed(0)),
-              slider('Spring damping', 'Lower = more jelly wobble, higher = calm.',
+              slider('Spring damping', 'Kom mane jelly wobble, beshi mane shanto.',
                   config.damping, 5, 40, 'liquidGlassDamping',
                   format: (v) => v.toStringAsFixed(0)),
-              slider('Animation duration', 'Nominal settle time budget.',
+              slider('Animation somoy', 'Bounce sesh hote kotokkhon lagbe.',
                   config.durationMs.toDouble(), 150, 900, 'liquidGlassDuration',
                   format: (v) => '${v.round()} ms'),
             ],
           ),
           LiteSettingsSection(
-            title: 'Presets',
-            footer: const Text('One tap sets blur, opacity and spring together.'),
+            title: 'Preset',
+            footer: const Text('Ek chap e blur, transparency ar spring set hoye jabe.'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -227,7 +226,7 @@ class LiteLiquidGlassPage extends ConsumerWidget {
                         },
                       ),
                     ActionChip(
-                      label: const Text('Reset'),
+                      label: const Text('Reset koro'),
                       onPressed: () async {
                         const d = LiquidGlassConfig();
                         await set('liquidGlassBlur', d.blur);

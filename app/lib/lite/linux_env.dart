@@ -661,6 +661,57 @@ class LinuxEnv {
     ),
   };
 
+  /// Dart diye download (Android er cert store): guest curl er
+  /// ca-certificates na thakle curl (77) error dito, tai boro
+  /// download gula ekhon app nije namay, guest sudhu install kore.
+  static Future<int> downloadToFile(
+    String url,
+    File target, {
+    void Function(int downloaded, double speedBps)? onBytes,
+    bool Function()? isStopped,
+  }) async {
+    await target.parent.create(recursive: true);
+    final part = File('${target.path}.part');
+    final client = http.Client();
+    try {
+      final response =
+          await client.send(http.Request('GET', Uri.parse(url)));
+      if (response.statusCode != 200) {
+        throw HttpException(
+            'Download fail HTTP ${response.statusCode}: $url');
+      }
+      final sink = part.openWrite();
+      var downloaded = 0;
+      final watch = Stopwatch()..start();
+      var lastAt = 0;
+      var lastBytes = 0;
+      var speed = 0.0;
+      await for (final chunk in response.stream) {
+        if (isStopped?.call() == true) {
+          await sink.close();
+          throw const HttpException('User stop koreche');
+        }
+        sink.add(chunk);
+        downloaded += chunk.length;
+        final now = watch.elapsedMilliseconds;
+        if (now - lastAt >= 500) {
+          final inst = (downloaded - lastBytes) * 1000 / (now - lastAt);
+          speed = speed == 0 ? inst : speed * 0.6 + inst * 0.4;
+          lastAt = now;
+          lastBytes = downloaded;
+          onBytes?.call(downloaded, speed);
+        }
+      }
+      await sink.close();
+      onBytes?.call(downloaded, speed);
+      if (await target.exists()) await target.delete();
+      await part.rename(target.path);
+      return downloaded;
+    } finally {
+      client.close();
+    }
+  }
+
   /// Pack jobs user Stop chap dise — installPack majhkhane check kore.
   static final _stoppedPacks = <String>{};
 
@@ -746,6 +797,8 @@ class LinuxEnv {
             'export DEBIAN_FRONTEND=noninteractive; '
             'exec 9>/tmp/lite-apt.lock; flock 9; '
             'dpkg --configure -a; apt-get update >/dev/null 2>&1; '
+            'apt-get install -y --no-install-recommends ca-certificates >/dev/null 2>&1; '
+            'update-ca-certificates >/dev/null 2>&1; '
             'apt-get install -y --no-install-recommends --print-uris '
             '${pack.packages} 2>/dev/null',
             timeoutSec: 600,
@@ -851,24 +904,45 @@ class LinuxEnv {
         if (packId != 'android' && debUrls.isNotEmpty) {
           // Download phase: prottek pack alada cache e parallel
           // download (multi download), dpkg lock lage na.
-          final cache = '/var/cache/lite-packs/$packId';
-          final dl = StringBuffer(
-              'mkdir -p $cache; cd $cache; ');
-          for (final d in debUrls) {
-            dl.write("curl -L -C - -o '${d.file}' '${d.url}' "
-                '>/dev/null 2>&1 || wget -q -c -O '
-                "'${d.file}' '${d.url}'; ");
-          }
-          dl.write('echo DOWNLOAD_DONE; ls | wc -l');
           await note('${pack.label} download hocche '
               '(${formatBytes(totalBytes)})…');
-          final dlResult = await runCommand(dl.toString(),
-              timeoutSec: 1800, jobId: 'pack-$packId');
-          if (_packStopped(packId)) {
-            return {'exitCode': -2, 'output': 'User stop koreche'};
-          }
-          if (!'${dlResult['output']}'.contains('DOWNLOAD_DONE')) {
-            await note('${pack.label} parallel download fail, '
+          try {
+            var doneBytes = 0;
+            for (final d in debUrls) {
+              if (_packStopped(packId)) {
+                return {'exitCode': -2, 'output': 'User stop koreche'};
+              }
+              final target = File(
+                  '${rootfs.path}/var/cache/lite-packs/$packId/${d.file}');
+              if (await target.exists() && await target.length() > 0) {
+                doneBytes += await target.length();
+                continue;
+              }
+              final base = doneBytes;
+              doneBytes += await downloadToFile(d.url, target,
+                  isStopped: () => _packStopped(packId),
+                  onBytes: (bytes, speed) {
+                onProgress?.call(PackProgress(
+                  stage: 'download',
+                  percent: totalBytes > 0
+                      ? ((base + bytes) / totalBytes).clamp(0, 1) * 0.7
+                      : null,
+                  speedBps: speed,
+                  downloadedBytes: base + bytes,
+                  totalBytes: totalBytes,
+                  elapsedSec: watch.elapsed.inSeconds,
+                  etaSec: speed > 0 && totalBytes > base + bytes
+                      ? ((totalBytes - base - bytes) / speed).round()
+                      : null,
+                  detail: '${d.file} namche…',
+                ));
+              });
+            }
+          } catch (e) {
+            if (_packStopped(packId)) {
+              return {'exitCode': -2, 'output': 'User stop koreche'};
+            }
+            await note('${pack.label} download problem ($e) — '
                 'apt diye try kortesi…');
           }
         }
@@ -905,6 +979,9 @@ class LinuxEnv {
             'exec 9>/tmp/lite-apt.lock; flock 9; '
             'set -o pipefail; '
             '{ dpkg --configure -a; '
+            'apt-get install -y --no-install-recommends ca-certificates >/dev/null 2>&1; '
+            'update-ca-certificates >/dev/null 2>&1; '
+            'export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt; '
             'apt-get -f install -y --no-install-recommends; '
             'apt-get install -y --no-install-recommends '
             '-o Dir::Cache::archives=/var/cache/lite-packs/$packId '

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/services.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 
 import 'linux_env.dart';
@@ -79,65 +80,52 @@ class OpenCodeEngine {
   }) async {
     final watch = Stopwatch()..start();
     final rootfs = await _linux.rootfsDir();
-    final logFile = File('${rootfs.path}/var/log/lite-opencode.log');
-    final poll = onProgress == null
-        ? null
-        : Stream.periodic(const Duration(milliseconds: 700)).listen((_) async {
-            try {
-              if (!await logFile.exists()) return;
-              final text = await logFile.readAsString();
-              final matches =
-                  RegExp(r'(\d+(?:\.\d+)?)%').allMatches(text).toList();
-              final pct = matches.isEmpty
-                  ? null
-                  : (double.tryParse(matches.last.group(1)!) ?? 0) / 100;
-              final speedMatch =
-                  RegExp(r'([\d.]+[KMG])\s*$', multiLine: true)
-                      .allMatches(text)
-                      .toList();
-              var speed = 0.0;
-              if (speedMatch.isNotEmpty) {
-                final raw = speedMatch.last.group(1)!;
-                final v = double.tryParse(
-                        raw.substring(0, raw.length - 1)) ??
-                    0;
-                speed = v *
-                    switch (raw[raw.length - 1]) {
-                      'K' => 1024,
-                      'M' => 1024 * 1024,
-                      'G' => 1024 * 1024 * 1024,
-                      _ => 1,
-                    };
-              }
-              onProgress(PackProgress(
-                stage: pct != null && pct >= 1 ? 'unpack' : 'download',
-                percent: pct == null ? null : pct * 0.9,
-                speedBps: speed,
-                downloadedBytes:
-                    pct == null ? 0 : (downloadBytes * pct).round(),
-                totalBytes: downloadBytes,
-                elapsedSec: watch.elapsed.inSeconds,
-                etaSec: speed > 0 && pct != null && pct < 1
-                    ? ((downloadBytes * (1 - pct)) / speed).round()
-                    : null,
-              ));
-            } catch (_) {}
-          });
     try {
       onLog?.call(
-          'Downloading OpenCode v$version (127.6 MB, SHA-256 verified)…');
+          'OpenCode v$version namche (127.6 MB, SHA-256 check hobe)…');
+      // Dart download: guest curl ca-certificates na thakle
+      // curl (77) cert error dito. App nije namay, guest install kore.
+      final tarFile = File('${rootfs.path}/tmp/opencode.tar.gz');
+      await LinuxEnv.downloadToFile(downloadUrl, tarFile,
+          onBytes: (bytes, speed) {
+        onProgress?.call(PackProgress(
+          stage: 'download',
+          percent: (bytes / downloadBytes).clamp(0, 1) * 0.9,
+          speedBps: speed,
+          downloadedBytes: bytes,
+          totalBytes: downloadBytes,
+          elapsedSec: watch.elapsed.inSeconds,
+          etaSec: speed > 0 && downloadBytes > bytes
+              ? ((downloadBytes - bytes) / speed).round()
+              : null,
+          detail: 'opencode-linux-arm64.tar.gz namche…',
+        ));
+      });
+      onLog?.call('SHA-256 check hocche…');
+      final digest = await crypto.sha256.bind(tarFile.openRead()).first;
+      if ('$digest' != sha256) {
+        return {
+          'exitCode': -1,
+          'output': 'SHA-256 mile nai: $digest — file delete kore '
+              'abar try koro.',
+        };
+      }
+      onLog?.call('Ubuntu te install hocche…');
       final script = 'set -o pipefail; { '
+          'export DEBIAN_FRONTEND=noninteractive; '
+          'exec 9>/tmp/lite-apt.lock; flock 9; '
           'apt-get update >/dev/null 2>&1; '
-          'apt-get install -y --no-install-recommends curl ca-certificates tar >/dev/null 2>&1; '
-          'cd /tmp && curl -L --progress-bar -o opencode.tar.gz $downloadUrl && '
-          'echo "$sha256  opencode.tar.gz" | sha256sum -c - && '
-          'tar -xzf opencode.tar.gz && '
-          'install -m 0755 opencode /usr/local/bin/opencode 2>/dev/null || '
+          'apt-get install -y --no-install-recommends '
+          'ca-certificates tar >/dev/null 2>&1; '
+          'update-ca-certificates >/dev/null 2>&1; '
+          'cd /tmp && tar -xzf opencode.tar.gz && '
+          'ls -la opencode* ; '
           'install -m 0755 opencode-linux-arm64 /usr/local/bin/opencode; '
-          'rm -f /tmp/opencode.tar.gz; '
+          'rm -f /tmp/opencode.tar.gz /tmp/opencode-linux-arm64; '
           '/usr/local/bin/opencode --version; '
           '} 2>&1 | tee /var/log/lite-opencode.log';
-      final result = await _linux.runCommand(script, timeoutSec: 1800);
+      final result = await _linux.runCommand(script,
+          timeoutSec: 900, jobId: 'pack-opencode');
       onProgress?.call(PackProgress(
         stage: result['exitCode'] == 0 ? 'done' : 'prepare',
         percent: result['exitCode'] == 0 ? 1 : null,
@@ -146,8 +134,8 @@ class OpenCodeEngine {
         elapsedSec: watch.elapsed.inSeconds,
       ));
       return result;
-    } finally {
-      await poll?.cancel();
+    } catch (e) {
+      return {'exitCode': -1, 'output': 'OpenCode download fail: $e'};
     }
   }
 

@@ -185,11 +185,11 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     // Fix: tinted surface fill, backdrop vibrancy (saturation boost)
     // composed with blur, chromatic edge refraction strokes, inner
     // glow/shadow, diagonal specular sweep, press morph (scaleX/Y).
-    final fill = Color.alphaBlend(
-      scheme.primary.withValues(alpha: dark ? 0.10 : 0.06),
-      (dark ? const Color(0xFF1C1E24) : Colors.white)
-          .withValues(alpha: dark ? config.opacity * 0.55 : config.opacity),
-    );
+    // Fill khub halka: beshi opacity dile flat gray card hoye jay,
+    // refraction dekha jay na (user screenshot). Glass mane
+    // pichoner rong bend hoye dekhabe.
+    final fill = scheme.primary
+        .withValues(alpha: (dark ? 0.05 : 0.03) + config.opacity * 0.08);
     final specular = LinearGradient(
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
@@ -207,14 +207,16 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     final rect = _rectPx;
     ui.ImageFilter? shaderFilter;
     if (program != null && rect != null) {
+      // BackdropFilter shader coord card-local (0,0 theke shuru),
+      // global rect dile SDF bhul jaygay pore refraction hoy na.
       final shader = program.fragmentShader()
-        ..setFloat(2, rect.left)
-        ..setFloat(3, rect.top)
+        ..setFloat(2, 0)
+        ..setFloat(3, 0)
         ..setFloat(4, rect.width)
         ..setFloat(5, rect.height)
         ..setFloat(6, widget.borderRadius.topLeft.x * dpr)
         ..setFloat(7, config.blur * 0.9 * dpr)
-        ..setFloat(8, 16.0 * dpr);
+        ..setFloat(8, 22.0 * dpr);
       shaderFilter = ui.ImageFilter.shader(shader);
     }
     Widget card = ClipRRect(
@@ -243,12 +245,11 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: [
-                Colors.white.withValues(alpha: dark ? 0.22 : 0.45),
+                Colors.white.withValues(alpha: dark ? 0.10 : 0.20),
                 fill,
-                scheme.primary.withValues(alpha: dark ? 0.10 : 0.05),
-                Colors.white.withValues(alpha: dark ? 0.06 : 0.18),
+                Colors.white.withValues(alpha: 0),
               ],
-              stops: const [0, 0.38, 0.78, 1],
+              stops: const [0, 0.45, 1],
             ),
           ),
           child: CustomPaint(
@@ -308,47 +309,18 @@ class _SpecularPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Dag/line na: age top highlight streak + chromatic rim stroke
+    // card er upore shokto dag banaito (user point kore bolse).
+    // Ekhon sudhu norom diagonal alo, edge shader er rim thekei ashe.
     final rect = Offset.zero & size;
-    final paint = Paint()
-      ..shader = gradient.createShader(rect)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4;
-    // Chromatic edge refraction: offset cyan/magenta rims.
-    for (final (dx, color) in [
-      (-0.8, const Color(0xFF7DE8FF)),
-      (0.8, const Color(0xFFFF9DE2)),
-    ]) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            rect.deflate(1.1).shift(Offset(dx, 0)), Radius.circular(radius)),
-        Paint()
-          ..color = color.withValues(alpha: 0.20)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.1,
-      );
-    }
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect.deflate(0.7), Radius.circular(radius)),
-      paint,
-    );
-    // Inner glow (light pooling inside the edge).
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect.deflate(3), Radius.circular(radius)),
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.10)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 5
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
-    );
-    // Diagonal specular sweep.
     final sweep = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          Colors.white.withValues(alpha: 0.16),
+          Colors.white.withValues(alpha: 0.13),
           Colors.white.withValues(alpha: 0),
-          Colors.white.withValues(alpha: 0.07),
+          Colors.white.withValues(alpha: 0.05),
           Colors.white.withValues(alpha: 0),
         ],
         stops: const [0, 0.42, 0.72, 1],
@@ -356,23 +328,6 @@ class _SpecularPainter extends CustomPainter {
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, Radius.circular(radius)),
       sweep,
-    );
-    // Top highlight streak (refraction feel).
-    final highlight = Paint()
-      ..shader = LinearGradient(
-        colors: [
-          Colors.white.withValues(alpha: 0),
-          Colors.white.withValues(alpha: 0.5),
-          Colors.white.withValues(alpha: 0),
-        ],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, 18));
-    canvas.drawRRect(
-      RRect.fromRectAndCorners(
-        Rect.fromLTWH(size.width * 0.12, 1, size.width * 0.76, 10),
-        topLeft: Radius.circular(radius),
-        topRight: Radius.circular(radius),
-      ),
-      highlight,
     );
   }
 
