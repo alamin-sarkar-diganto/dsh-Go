@@ -382,11 +382,12 @@ class NativeLite {
 
   /// Copies a picked SAF uri into cache (attached zip extraction).
   /// Returns the cache file path. Cap matches the zip decode limit.
-  static Future<String?> copyUriToCache(String uri, String name) {
+  static Future<String?> copyUriToCache(String uri, String name,
+      {int maxBytes = 256 * 1024 * 1024}) {
     return _call<String>('copyUriToCache', {
       'uri': uri,
       'name': name,
-      'maxBytes': 256 * 1024 * 1024,
+      'maxBytes': maxBytes,
     });
   }
 

@@ -622,26 +622,30 @@ class LinuxEnv {
 
   /// One-tap apt package packs. Installs run in the guest with
   /// DEBIAN_FRONTEND=noninteractive; progress lands in install.log.
-  static const packagePacks = <String, ({String label, String packages, String check})>{
+  static const packagePacks = <String, ({String label, String packages, String check, String description})>{
     'python': (
       label: 'Python',
       packages: 'python3 python3-pip python3-venv',
       check: 'python3 --version',
+      description: 'Python interpreter, pip and venv — run and build Python scripts and tools.',
     ),
     'node': (
       label: 'Node.js',
       packages: 'nodejs npm',
       check: 'node --version',
+      description: 'Node.js runtime and npm — run JavaScript/TypeScript tools and servers.',
     ),
     'git': (
       label: 'Git',
       packages: 'git ca-certificates',
       check: 'git --version',
+      description: 'Git version control — clone, commit and push repositories from Ubuntu.',
     ),
     'build': (
       label: 'Build tools',
       packages: 'build-essential pkg-config',
       check: 'gcc --version | head -1',
+      description: 'C/C++ compiler toolchain (gcc, make) — compile native programs and libraries.',
     ),
   };
 

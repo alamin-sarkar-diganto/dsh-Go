@@ -475,6 +475,22 @@ class AgentTools {
         ['command'],
       ),
       tool(
+        'install_linux_pack',
+        'Install software inside Ubuntu yourself: a package pack '
+            '(python, node, git, build, opencode, llama) or arbitrary '
+            'apt packages (compilers/tools). Use this when a command '
+            'fails because a tool is missing instead of telling the '
+            'user to install it. The user sees a permission prompt '
+            '(ask mode) and live download progress with speed. '
+            'apt under PRoot is slow; large installs take minutes.',
+        {
+          'pack': str('Pack id: python|node|git|build|opencode|llama'),
+          'packages': str('Or space-separated apt package names, '
+              'e.g. "gcc make cmake"'),
+        },
+        [],
+      ),
+      tool(
         'undo_last_change',
         'Undo the last write/edit the agent made (restores previous content).',
         {},
@@ -563,6 +579,9 @@ class AgentTools {
           return await _zipExtract(call.args);
         case 'run_linux_command':
           return await _runLinux(call);
+        case 'install_linux_pack':
+          if (!await _approved(call)) return _declined(call.name);
+          return await _installLinuxPack(call);
         case 'undo_last_change':
           return await _undoLast();
         default:
@@ -725,6 +744,84 @@ class AgentTools {
       'synced_back_files': syncedBack,
       if (exitCode != 0)
         'error': 'Command exited with code $exitCode. Read output and fix.',
+    };
+  }
+
+  Future<Map<String, dynamic>> _installLinuxPack(
+      GeminiFunctionCall call) async {
+    final env = LinuxEnv();
+    final status = await env.status();
+    if (!status.ready) {
+      return {
+        'ok': false,
+        'error': 'Linux environment is not installed. Tell the user '
+            'to install Ubuntu in Settings > Linux Environment first.',
+      };
+    }
+    final pack = (call.args['pack'] as String?)?.trim() ?? '';
+    final packages = (call.args['packages'] as String?)?.trim() ?? '';
+    void progress(PackProgress prog) {
+      context.onProgress?.call(
+        'Installing ${pack.isNotEmpty ? pack : packages}: ${prog.stage} '
+        '${((prog.percent ?? 0) * 100).toStringAsFixed(0)}% · '
+        '${LinuxEnv.formatSpeed(prog.speedBps)} · '
+        '${LinuxEnv.formatBytes(prog.downloadedBytes)}/'
+        '${LinuxEnv.formatBytes(prog.totalBytes)}'
+        '${prog.etaSec != null ? ' · ETA ${LinuxEnv.formatDuration(prog.etaSec!)}' : ''}',
+      );
+    }
+
+    if (pack == 'opencode' || pack == 'llama') {
+      // Imported lazily via linux packs is not possible here;
+      // run the same pinned install scripts through apt/curl.
+      final result = await env.runCommand(
+        pack == 'opencode'
+            ? 'test -x /usr/local/bin/opencode && opencode --version || echo NOT_INSTALLED'
+            : 'test -x /opt/llama/llama-server && /opt/llama/llama-server --version || echo NOT_INSTALLED',
+        timeoutSec: 120,
+      );
+      if ('${result['output']}'.contains('NOT_INSTALLED')) {
+        return {
+          'ok': false,
+          'error': '$pack is not installed yet. Tell the user to tap '
+              'Install for $pack in Settings > Linux Environment '
+              '(large download with progress), then retry.',
+        };
+      }
+      return {'ok': true, 'output': result['output']};
+    }
+    if (pack.isNotEmpty) {
+      if (!LinuxEnv.packagePacks.containsKey(pack)) {
+        return {'ok': false, 'error': 'Unknown pack: $pack'};
+      }
+      final result = await env.installPack(pack, onProgress: progress);
+      final exitCode = (result['exitCode'] as num?)?.toInt() ?? -1;
+      return {
+        'ok': exitCode == 0,
+        'exit_code': exitCode,
+        'output': result['output'],
+        if (exitCode != 0) 'error': 'Pack install failed. Read output.',
+      };
+    }
+    if (packages.isEmpty) {
+      return {'ok': false, 'error': 'Pass pack or packages.'};
+    }
+    if (!RegExp(r'^[A-Za-z0-9.+\- ]+$').hasMatch(packages)) {
+      return {'ok': false, 'error': 'Invalid package names.'};
+    }
+    final result = await env.runCommand(
+      'export DEBIAN_FRONTEND=noninteractive; set -o pipefail; '
+      '{ dpkg --configure -a; apt-get update && '
+      'apt-get install -y --no-install-recommends $packages; } '
+      '2>&1 | tee /var/log/lite-pack.log',
+      timeoutSec: 1800,
+    );
+    final exitCode = (result['exitCode'] as num?)?.toInt() ?? -1;
+    return {
+      'ok': exitCode == 0,
+      'exit_code': exitCode,
+      'output': result['output'],
+      if (exitCode != 0) 'error': 'apt install failed. Read output.',
     };
   }
 

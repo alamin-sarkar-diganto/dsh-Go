@@ -11,6 +11,7 @@ import '../../ui/theme/theme.dart';
 import 'agent_bridge.dart';
 import 'build_page.dart';
 import 'chat_screen.dart';
+import 'ide_page.dart';
 import 'lite_widgets.dart';
 import '../capabilities.dart';
 import 'model_picker.dart';
@@ -376,6 +377,30 @@ class _LiteShellState extends ConsumerState<LiteShell> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LitePlaygroundPage(bridge: _bridge)));
   }
 
+  void _openIde() {
+    final settings = ref.read(liteSettingsProvider);
+    if (_isPlayground) {
+      if (!settings.hasPlayground) return;
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LiteIdePage.playground(
+            treeUri: settings.playgroundTreeUri,
+            store: _bridge.playground,
+          ),
+        ),
+      );
+      return;
+    }
+    final project = _selected;
+    if (project == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            LiteIdePage.project(project: project, store: _bridge.store),
+      ),
+    );
+  }
+
   void _openBuild() {
     final project = _selected;
     if (project == null) return;
@@ -508,6 +533,16 @@ class _LiteShellState extends ConsumerState<LiteShell> {
               child: _exporting
                   ? const Padding(padding: EdgeInsets.all(11), child: CircularProgressIndicator(strokeWidth: 2))
                   : Icon(AppIcons.archive, size: 20, color: theme.colorScheme.onSurface),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GlassSurface(
+            tier: GlassTier.chrome,
+            circle: true,
+            onTap: _openIde,
+            child: SizedBox.square(
+              dimension: 40,
+              child: Icon(Icons.code, size: 20, color: theme.colorScheme.onSurface),
             ),
           ),
           if (project != null && !_isPlayground) ...[

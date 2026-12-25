@@ -10,6 +10,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../ui/common/empty_view.dart';
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
+import '../pets.dart';
+import 'pet_maker_page.dart';
 import '../zip_tools.dart';
 import 'agent_bridge.dart';
 
@@ -576,8 +578,30 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               Row(
                 children: [
                   if (widget.settings.boolExtra('pets', fallback: true)) ...[
-                    _Pet(running: _running, animate: animate || _fx('liquidMotion')),
-                    const SizedBox(width: 8),
+                    Builder(builder: (context) {
+                      final pets = PetSpec.decodeList(
+                          widget.settings.stringExtra('customPets'));
+                      final selected = pets
+                          .where((p) =>
+                              p.id ==
+                              widget.settings.stringExtra('selectedPetId'))
+                          .firstOrNull;
+                      if (selected != null && selected.position == 'left') {
+                        return Row(mainAxisSize: MainAxisSize.min, children: [
+                          PetPreview(pet: selected, running: _running),
+                          const SizedBox(width: 8),
+                        ]);
+                      }
+                      if (selected == null) {
+                        return Row(mainAxisSize: MainAxisSize.min, children: [
+                          _Pet(
+                              running: _running,
+                              animate: animate || _fx('liquidMotion')),
+                          const SizedBox(width: 8),
+                        ]);
+                      }
+                      return const SizedBox.shrink();
+                    }),
                   ],
                   GlassSurface(
                     tier: GlassTier.pill,

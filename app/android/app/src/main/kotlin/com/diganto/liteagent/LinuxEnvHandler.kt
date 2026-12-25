@@ -37,7 +37,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                     setForeground(call.argument<Boolean>("on") == true)
                     result.success(true)
                 }
-                "extract", "run", "deleteTree", "dirSize" -> io(result) {
+                "extract", "run", "deleteTree", "dirSize", "startServer", "stopServer" -> io(result) {
                     when (call.method) {
                         "extract" -> extract(
                             call.argument<String>("tarPath") ?: error("tarPath missing"),
@@ -49,6 +49,12 @@ class LinuxEnvHandler(private val activity: Activity) {
                             (call.argument<Int>("timeoutSec") ?: 120).toLong(),
                             call.argument<String>("cwd") ?: "/root/workspace",
                         )
+                        "startServer" -> startServer(
+                            call.argument<String>("rootfs") ?: error("rootfs missing"),
+                            call.argument<String>("command") ?: error("command missing"),
+                            call.argument<Map<String, String>>("env") ?: emptyMap(),
+                        )
+                        "stopServer" -> stopServer()
                         "deleteTree" -> deleteTree(
                             call.argument<String>("path") ?: error("path missing")
                         )
@@ -471,6 +477,75 @@ class LinuxEnvHandler(private val activity: Activity) {
             "timedOut" to false,
             "truncated" to truncatedFlag.get(),
         )
+    }
+
+    @Volatile private var serverProcess: Process? = null
+
+    /** Long-running guest server (OpenCode): same PRoot invocation
+     * as runGuest, loopback bind is the guest command's job. */
+    private fun startServer(
+        rootfs: String,
+        command: String,
+        env: Map<String, String>,
+    ): Map<String, Any?> {
+        stopServer()
+        repairPermissions(rootfs)
+        val nativeDir = activity.applicationInfo.nativeLibraryDir
+        val proot = File(nativeDir, "libproot.so")
+        require(proot.exists()) { "PRoot binary missing (arm64 build required)" }
+        val tmp = File(activity.filesDir, "linux/proot-tmp").apply { mkdirs() }
+        val workspace = File(activity.filesDir, "linux/workspace").apply { mkdirs() }
+        val procStubs = File(activity.filesDir, "linux/proc-stubs")
+        val args = mutableListOf(
+            proot.absolutePath, "--kill-on-exit", "--link2symlink", "-0",
+            "-r", rootfs,
+            "-b", "/dev", "-b", "/sys",
+            "-b", "${workspace.absolutePath}:/root/workspace",
+            "-b", "/proc",
+        )
+        if (procStubs.isDirectory) {
+            for (name in listOf("stat", "loadavg", "uptime", "vmstat")) {
+                val stub = File(procStubs, name)
+                if (stub.exists()) args += listOf("-b", "${stub.absolutePath}:/proc/$name")
+            }
+        }
+        args += listOf("-w", "/root/workspace", "/bin/bash", "-lc", command)
+        val pb = ProcessBuilder(args)
+        pb.environment().apply {
+            put("PROOT_LOADER", File(nativeDir, "libproot-loader.so").absolutePath)
+            put("PROOT_LOADER_32", File(nativeDir, "libproot-loader32.so").absolutePath)
+            put("PROOT_TMP_DIR", tmp.absolutePath)
+            put("LD_LIBRARY_PATH", nativeDir)
+            put("HOME", "/root")
+            put("USER", "root")
+            put("LOGNAME", "root")
+            put("TERM", "xterm-256color")
+            put("LANG", "C.UTF-8")
+            put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            putAll(env)
+        }
+        pb.redirectErrorStream(true)
+        val process = pb.start()
+        serverProcess = process
+        Thread {
+            try {
+                process.inputStream.bufferedReader().forEachLine { }
+            } catch (_: Exception) {}
+        }.apply { isDaemon = true }.start()
+        return mapOf("ok" to true, "alive" to process.isAlive)
+    }
+
+    private fun stopServer(): Map<String, Any?> {
+        serverProcess?.let {
+            it.destroy()
+            try {
+                if (!it.waitFor(3, TimeUnit.SECONDS)) it.destroyForcibly()
+            } catch (_: Exception) {
+                it.destroyForcibly()
+            }
+        }
+        serverProcess = null
+        return mapOf("ok" to true)
     }
 
     private fun deleteTree(path: String): Map<String, Any?> {

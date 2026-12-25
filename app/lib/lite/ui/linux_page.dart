@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../ui/theme/theme.dart';
 import '../linux_env.dart';
+import '../opencode.dart';
 import 'linux_terminal_page.dart';
 import 'lite_widgets.dart';
 
@@ -22,6 +23,8 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   String? _packBusy;
   String? _packLog;
   PackProgress? _packProgress;
+  bool _opencodeBusy = false;
+  bool _opencodeInstalled = false;
 
   @override
   void initState() {
@@ -29,10 +32,52 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
     _refresh();
   }
 
+  Future<void> _installOpenCode() async {
+    if (_opencodeBusy) return;
+    setState(() {
+      _opencodeBusy = true;
+      _packBusy = 'opencode';
+      _packProgress = const PackProgress();
+      _packLog = 'Downloading OpenCode v${OpenCodeEngine.version} (127.6 MB)…';
+    });
+    try {
+      final r = await OpenCodeEngine().install(
+        onProgress: (prog) {
+          if (mounted) setState(() => _packProgress = prog);
+        },
+        onLog: (line) {
+          if (mounted) setState(() => _packLog = line);
+        },
+      );
+      if (mounted) {
+        setState(() {
+          _opencodeInstalled = r['exitCode'] == 0;
+          _packLog = 'exit ${r['exitCode']}\n${r['output']}'.trim();
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _packLog = '$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _opencodeBusy = false;
+          _packBusy = null;
+        });
+      }
+      await _refresh();
+    }
+  }
+
   Future<void> _refresh() async {
     try {
       final s = await _env.status();
-      if (mounted) setState(() => _status = s);
+      final oc = await OpenCodeEngine().isInstalled();
+      if (mounted) {
+        setState(() {
+          _status = s;
+          _opencodeInstalled = oc;
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() =>
@@ -246,6 +291,23 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 'Progress install log eo thake.',
               ),
               children: [
+                LiteSettingsTile(
+                  icon: AppIcons.terminal,
+                  tint: 1,
+                  title: 'OpenCode v${OpenCodeEngine.version}',
+                  subtitle: _opencodeInstalled
+                      ? 'Installed — enable it in Settings > Providers & Engine. OpenCode is an AI coding agent that works inside Ubuntu on the same project.'
+                      : 'AI coding agent inside Ubuntu, same project/workspace. Optional engine · 127.6 MB download · SHA-256 verified',
+                  trailing: _opencodeBusy
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : null,
+                  chevron: false,
+                  onTap: _opencodeBusy || _packBusy != null
+                      ? null
+                      : _installOpenCode,
+                ),
                 for (final pack in LinuxEnv.packagePacks.entries)
                   LiteSettingsTile(
                     icon: AppIcons.archive,
@@ -253,7 +315,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                     title: pack.value.label,
                     subtitle: _packBusy == pack.key
                         ? 'Installing…'
-                        : pack.value.packages,
+                        : '${pack.value.description}\n${pack.value.packages}',
                     trailing: _packBusy == pack.key
                         ? const SizedBox.square(
                             dimension: 18,

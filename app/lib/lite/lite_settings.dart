@@ -23,6 +23,7 @@ class LiteSettings {
     this.playgroundName = '',
     this.thinkingLevel = defaultThinkingLevel,
     this.extras = const {},
+    this.providerKeys = const {},
   });
 
   /// Default Gemini model (see API_SPEC.md §1.2). User-editable in Settings
@@ -100,6 +101,19 @@ class LiteSettings {
   /// [boolExtra]/[stringExtra] with defaults at call sites.
   final Map<String, String> extras;
 
+  /// OpenAI-compatible provider API keys by provider id
+  /// (groq/nvidia/openrouter/deepseek/custom). Secure storage only.
+  final Map<String, String> providerKeys;
+
+  String get activeProvider => stringExtra('activeProvider', fallback: 'gemini');
+  String get engine => stringExtra('engine', fallback: 'direct');
+  String providerModel(String id, String fallback) =>
+      stringExtra('providerModel:$id', fallback: fallback);
+  String providerBaseUrl(String id, String fallback) =>
+      stringExtra('providerBaseUrl:$id', fallback: fallback);
+  String providerKey(String id) =>
+      id == 'gemini' ? geminiApiKey : (providerKeys[id] ?? '');
+
   bool boolExtra(String key, {bool fallback = false}) {
     final v = extras[key];
     if (v == null) return fallback;
@@ -141,6 +155,7 @@ class LiteSettings {
     String? playgroundName,
     String? thinkingLevel,
     Map<String, String>? extras,
+    Map<String, String>? providerKeys,
   }) {
     return LiteSettings(
       loaded: loaded ?? this.loaded,
@@ -155,6 +170,7 @@ class LiteSettings {
       playgroundName: playgroundName ?? this.playgroundName,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       extras: extras ?? this.extras,
+      providerKeys: providerKeys ?? this.providerKeys,
     );
   }
 }
@@ -178,6 +194,7 @@ class LiteSettingsStore {
   static const String _kPlaygroundName = 'lite.playground_name';
   static const String _kThinkingLevel = 'lite.thinking_level';
   static const String _kExtras = 'lite.extras_v12';
+  static const String _kProviderKeys = 'lite.provider_keys';
 
   Future<LiteSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -198,6 +215,7 @@ class LiteSettingsStore {
       thinkingLevel:
           LiteSettings.normalizeThinkingLevel(prefs.getString(_kThinkingLevel)),
       extras: _decodeExtras(prefs.getString(_kExtras)),
+      providerKeys: _decodeExtras(await _secure.read(key: _kProviderKeys)),
     );
   }
 
@@ -210,6 +228,18 @@ class LiteSettingsStore {
       }
     } catch (_) {}
     return const {};
+  }
+
+  Future<void> setProviderKeys(Map<String, String> keys) async {
+    final clean = {
+      for (final e in keys.entries)
+        if (e.value.trim().isNotEmpty) e.key: e.value.trim(),
+    };
+    if (clean.isEmpty) {
+      await _secure.delete(key: _kProviderKeys);
+    } else {
+      await _secure.write(key: _kProviderKeys, value: jsonEncode(clean));
+    }
   }
 
   Future<void> setExtras(Map<String, String> extras) async {
@@ -377,6 +407,12 @@ class LiteSettingsController extends Notifier<LiteSettings> {
 
   Future<void> setBoolExtra(String key, bool value) =>
       setExtra(key, value ? 'true' : 'false');
+
+  Future<void> setProviderKey(String providerId, String value) async {
+    final next = {...state.providerKeys, providerId: value.trim()};
+    await _store.setProviderKeys(next);
+    state = state.copyWith(providerKeys: Map.unmodifiable(next));
+  }
 }
 
 final liteSettingsStoreProvider = Provider<LiteSettingsStore>(

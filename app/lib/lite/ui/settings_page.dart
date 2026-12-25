@@ -7,6 +7,8 @@ import '../capabilities.dart';
 import 'agent_bridge.dart';
 import 'appearance.dart';
 import 'linux_page.dart';
+import 'pet_maker_page.dart';
+import 'providers_page.dart';
 import 'lite_widgets.dart';
 import 'model_picker.dart';
 
@@ -528,6 +530,27 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             ],
           ),
 
+          LiteSettingsSection(
+            title: 'Providers & Engine',
+            footer: const Text(
+              'Gemini / Groq / NVIDIA / OpenRouter / DeepSeek / custom '
+              'API + Direct (Pi) ba OpenCode engine — same project.',
+            ),
+            children: [
+              LiteSettingsTile(
+                icon: AppIcons.model,
+                tint: 2,
+                title: 'Providers & Engine',
+                subtitle: 'API providers, model picker, OpenCode toggle',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LiteProvidersPage(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
           // ---------------------------------------------------------- AI
           LiteSettingsSection(
             title: 'AI',
@@ -921,6 +944,17 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 fallback: true,
               ),
               boolTile(AppIcons.pet, 1, 'Pets', 'Composer er upore pet dekhabe', 'pets', fallback: true),
+              LiteSettingsTile(
+                icon: AppIcons.pet,
+                tint: 1,
+                title: 'Custom Pet Maker',
+                subtitle: 'Model diye pet banaw / image upload / animation',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LitePetMakerPage(),
+                  ),
+                ),
+              ),
             ],
           ),
 

@@ -5,6 +5,9 @@ import 'agent_tools.dart';
 import 'capabilities.dart';
 import 'gemini_client.dart';
 import 'lite_settings.dart';
+import 'gguf.dart';
+import 'opencode.dart';
+import 'providers.dart';
 import 'playground_store.dart';
 import 'project_store.dart';
 
@@ -230,9 +233,10 @@ Code rules:
       await controller.close();
       return;
     }
-    if (!settings.hasGeminiKey) {
-      controller.add(const AgentErrorEvent(
-        'No Gemini API key set. Add your AI Studio key in Settings first.',
+    final preset = providerById(settings.activeProvider);
+    if (preset.id != 'gguf' && settings.providerKey(preset.id).trim().isEmpty) {
+      controller.add(AgentErrorEvent(
+        'No ${preset.label} API key set. Add it in Settings > Providers first.',
       ));
       await controller.close();
       return;
@@ -256,6 +260,42 @@ Code rules:
         attachments: attachments,
       );
       final tools = AgentTools(context);
+
+      // OpenCode engine: same project/workspace, OpenCode does its
+      // own tool work inside Ubuntu. Pi/Direct stays the fallback.
+      if (settings.engine == 'opencode') {
+        final expanded = await _expandTemplate(userMessage);
+        _contents.add({
+          'role': 'user',
+          'parts': [
+            {'text': expanded}
+          ],
+        });
+        final guestPath = mode == 'playground'
+            ? '/root/workspace/playground'
+            : '/root/workspace/project';
+        // Sync project/playground into the guest workspace first.
+        await tools.execute(const GeminiFunctionCall(
+            name: 'ls', args: {'workspace': 'project'}));
+        final text = await OpenCodeEngine().runPrompt(
+          settings: settings,
+          prompt: '${await _fullSystemPrompt()}\n\nUser: $expanded',
+          workspaceGuestPath: guestPath,
+          onProgress: (line) => controller.add(AgentProgressEvent(line)),
+        );
+        _contents.add({
+          'role': 'model',
+          'parts': [
+            {'text': text}
+          ],
+        });
+        project = context.project;
+        await store.saveChatHistory(project.id, _contents);
+        controller.add(AssistantTextEvent(text));
+        controller.add(AgentDoneEvent(text));
+        return;
+      }
+
       final gemini = GeminiClient(
         apiKey: settings.geminiApiKey,
         modelId: settings.modelId,
@@ -277,7 +317,69 @@ Code rules:
       }
       _contents.add({'role': 'user', 'parts': parts});
 
-      final finalText = await gemini.runToolLoop(
+      final String finalText;
+      if (preset.id == 'gguf' && !await GgufEngine().isLoaded()) {
+        final modelName = settings.stringExtra('ggufModel');
+        if (modelName.isEmpty) {
+          throw ProviderException(
+              'No GGUF model selected. Settings > Providers & Engine > GGUF.');
+        }
+        controller.add(AgentProgressEvent('Loading GGUF model $modelName…'));
+        await GgufEngine().load(modelName);
+      }
+      if (!preset.nativeGemini) {
+        final client = OpenAiCompatClient(
+          baseUrl: settings.providerBaseUrl(preset.id, preset.baseUrl),
+          apiKey: settings.providerKey(preset.id),
+          modelId: settings.providerModel(preset.id, preset.defaultModel),
+        );
+        // Text history from the shared contents (tool parts are
+        // engine-specific; switching providers keeps the chat).
+        final messages = <Map<String, dynamic>>[
+          for (final turn in _contents)
+            if ((turn['parts'] as List? ?? const [])
+                .any((part) => part is Map && part['text'] != null))
+              {
+                'role': turn['role'] == 'model' ? 'assistant' : 'user',
+                'content': [
+                  for (final part in (turn['parts'] as List))
+                    if (part is Map && part['text'] != null) '${part['text']}',
+                ].join('\n'),
+              },
+        ];
+        finalText = await client.runToolLoop(
+          systemInstruction: await _fullSystemPrompt(),
+          messages: messages,
+          declarations: AgentTools.declarations(),
+          executeTool: (call) async {
+            if (_cancelled) {
+              return {'ok': false, 'error': 'Stopped by the user.'};
+            }
+            return tools.execute(call);
+          },
+          maxIterations: maxIterations,
+          onAssistantText: (text) =>
+              controller.add(AssistantTextEvent(text)),
+          onToolCall: (call) => controller.add(
+            ToolStartedEvent(call.name, _argsSummary(call),
+                const JsonEncoder.withIndent('  ').convert(call.args)),
+          ),
+          onToolResult: (call, result) => controller.add(
+            ToolFinishedEvent(
+              call.name,
+              ok: result['ok'] == true,
+              summary: _resultSummary(call.name, result),
+            ),
+          ),
+        );
+        _contents.add({
+          'role': 'model',
+          'parts': [
+            {'text': finalText}
+          ],
+        });
+      } else {
+        finalText = await gemini.runToolLoop(
         systemInstruction: await _fullSystemPrompt(),
         contents: _contents,
         tools: AgentTools.declarations(),
@@ -301,7 +403,8 @@ Code rules:
             summary: _resultSummary(call.name, result),
           ),
         ),
-      );
+        );
+      }
 
       project = context.project;
       await store.saveChatHistory(project.id, _contents);
