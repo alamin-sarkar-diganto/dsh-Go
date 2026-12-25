@@ -502,7 +502,7 @@ class LinuxEnv {
     var unpacked = 0;
     var setup = 0;
     var detail = '';
-    final getRe = RegExp(r'^Get:\d+ .*\[(\d+(?:\.\d+)?) (kB|MB|GB|B)\]',
+    final getRe = RegExp(r'^Get:\d+ .*\[([\d,]+(?:\.\d+)?) (kB|MB|GB|B)\]',
         multiLine: true);
     for (final m in getRe.allMatches(output)) {
       downloaded += _parseSize(m.group(1)!, m.group(2)!);
