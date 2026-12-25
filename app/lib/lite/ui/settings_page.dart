@@ -1298,7 +1298,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             title: 'Help / About',
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.7.0'),
+              const LiteInfoRow(label: 'Version', value: '1.7.1'),
               LiteInfoRow(
                   label: lang.t('Developer', 'Developer'),
                   value: 'Alamin Sarkar Diganto'),

@@ -158,29 +158,114 @@ class GgufEngine {
     if (await file.exists()) await file.delete();
   }
 
-  /// Loads [modelName] in llama-server (loopback, OpenAI-compatible).
-  Future<void> load(String modelName, {int contextSize = 4096}) async {
-    final rootfs = await _linux.rootfsDir();
+  /// Guest log file; host side reads the same path under rootfs so
+  /// a load failure shows the real llama-server error, not a guess.
+  static const logGuestPath = '/var/log/lite-gguf.log';
+
+  /// Phone-safe server args. Defaults are desktop-sized: parallel
+  /// auto = 4 slots, each with the full ctx as KV pool (3B model at
+  /// ctx 4096 ≈ 590 MB KV alone) — that OOMs/times out on Innova 30.
+  /// One slot, ctx 2048, small batch, mmap (low RAM), no warmup.
+  static String serverCommand(String modelName, int contextSize, int ubatch) {
+    final quoted = "'/root/models/${modelName.replaceAll("'", "'\\''")}'";
+    return 'mkdir -p /var/log; : > $logGuestPath; '
+        'exec /opt/llama/llama-server -m $quoted '
+        '--host 127.0.0.1 --port $port '
+        '-c $contextSize -np 1 -b 512 -ub $ubatch -t 4 '
+        '--jinja --load-mode mmap --no-warmup '
+        '>>$logGuestPath 2>&1';
+  }
+
+  Future<String> _logTail(Directory rootfs) async {
+    try {
+      final file = File('${rootfs.path}$logGuestPath');
+      if (!await file.exists()) return '(log file nai)';
+      final lines = (await file.readAsString())
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      final tail = lines.skip(lines.length > 12 ? lines.length - 12 : 0);
+      var text = tail.join('\n');
+      if (text.length > 1500) text = text.substring(text.length - 1500);
+      return text.isEmpty ? '(log khali)' : text;
+    } catch (_) {
+      return '(log pora gelo na)';
+    }
+  }
+
+  Future<void> _loadOnce(
+      Directory rootfs, String modelName, int contextSize, int ubatch) async {
     await _channel.invokeMethod('startServer', {
       'rootfs': rootfs.path,
-      'command': 'exec /opt/llama/llama-server '
-          '-m /root/models/$modelName '
-          '--host 127.0.0.1 --port $port '
-          '-c $contextSize -t 4 --jinja',
+      'command': serverCommand(modelName, contextSize, ubatch),
       'env': <String, String>{},
     });
-    for (var i = 0; i < 120; i++) {
+    // PRoot + mmap page faults make first load slow; 300s ceiling,
+    // but bail as soon as the server process dies.
+    for (var i = 0; i < 300; i++) {
       try {
         final res = await http
             .get(Uri.parse('http://127.0.0.1:$port/health'))
             .timeout(const Duration(seconds: 2));
         if (res.statusCode == 200) return;
       } catch (_) {}
+      if (i % 5 == 4) {
+        try {
+          final status =
+              await _channel.invokeMapMethod<String, dynamic>('serverStatus');
+          if (status != null && status['alive'] != true) {
+            final code = status['exitCode'];
+            throw ProviderException(
+                'llama-server bondho hoye gese (exit $code'
+                '${code == 137 ? ', RAM sesh/OOM kill' : ''}).\n'
+                'Log:\n${await _logTail(rootfs)}');
+          }
+        } on ProviderException {
+          rethrow;
+        } catch (_) {}
+      }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
+    await unload().catchError((_) {});
     throw ProviderException(
-        'llama-server did not load $modelName. Model may be too big '
-        'for phone RAM — try a smaller Q4 1-3B model.');
+        'llama-server 300s eo load hoy nai (ctx $contextSize).\n'
+        'Log:\n${await _logTail(rootfs)}');
+  }
+
+  /// Loads [modelName] in llama-server (loopback, OpenAI-compatible).
+  /// First try ctx 2048; on failure one retry at ctx 1024.
+  Future<void> load(String modelName, {int contextSize = 2048}) async {
+    final rootfs = await _linux.rootfsDir();
+    final modelFile = File('${rootfs.path}/root/models/$modelName');
+    if (!await modelFile.exists() || await modelFile.length() == 0) {
+      throw ProviderException(
+          'Model file pawa gelo na: /root/models/$modelName — '
+          'file ta abar import koro.');
+    }
+    if (!await File('${rootfs.path}/opt/llama/llama-server').exists()) {
+      throw ProviderException(
+          'llama.cpp pack install nai — Package theke GGUF/llama pack '
+          'install koro age.');
+    }
+    try {
+      await _loadOnce(rootfs, modelName, contextSize, 256);
+    } on ProviderException catch (first) {
+      final log = await _logTail(rootfs);
+      if (log.contains('cannot open shared object') ||
+          log.contains('No such file')) {
+        throw ProviderException(
+            'llama-server start-i hoy nai, pack vanga mone hocche — '
+            'Package theke llama pack abar install koro.\nLog:\n$log');
+      }
+      try {
+        await _loadOnce(rootfs, modelName, 1024, 128);
+      } on ProviderException catch (second) {
+        throw ProviderException(
+            '$modelName load hoy nai (ctx $contextSize ar 1024 duitai '
+            'fail).\nProthom try: ${first.message}\n'
+            'Ditiyo try: ${second.message}');
+      }
+    }
   }
 
   Future<void> unload() async {

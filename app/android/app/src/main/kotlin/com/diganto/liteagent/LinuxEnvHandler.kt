@@ -37,7 +37,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                     setForeground(call.argument<Boolean>("on") == true)
                     result.success(true)
                 }
-                "extract", "run", "deleteTree", "dirSize", "startServer", "stopServer" -> io(result) {
+                "extract", "run", "deleteTree", "dirSize", "startServer", "stopServer", "serverStatus" -> io(result) {
                     when (call.method) {
                         "extract" -> extract(
                             call.argument<String>("tarPath") ?: error("tarPath missing"),
@@ -55,6 +55,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                             call.argument<Map<String, String>>("env") ?: emptyMap(),
                         )
                         "stopServer" -> stopServer()
+                        "serverStatus" -> serverStatus()
                         "deleteTree" -> deleteTree(
                             call.argument<String>("path") ?: error("path missing")
                         )
@@ -533,6 +534,18 @@ class LinuxEnvHandler(private val activity: Activity) {
             } catch (_: Exception) {}
         }.apply { isDaemon = true }.start()
         return mapOf("ok" to true, "alive" to process.isAlive)
+    }
+
+    /** Lets Dart bail out of the health poll the moment the server
+     * dies (OOM kill shows as exit 137) instead of timing out. */
+    private fun serverStatus(): Map<String, Any?> {
+        val process = serverProcess
+            ?: return mapOf("alive" to false, "exitCode" to null)
+        return if (process.isAlive) {
+            mapOf("alive" to true, "exitCode" to null)
+        } else {
+            mapOf("alive" to false, "exitCode" to process.exitValue())
+        }
     }
 
     private fun stopServer(): Map<String, Any?> {

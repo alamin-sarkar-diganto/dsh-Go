@@ -165,8 +165,11 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('GGUF fail: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('GGUF fail: $e'),
+          // Log shoho error — screenshot neyar somoy dao.
+          duration: const Duration(seconds: 30),
+        ));
       }
     } finally {
       if (mounted) setState(() => _ggufBusy = false);

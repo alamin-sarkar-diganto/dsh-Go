@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
+import '../lib/lite/gguf.dart';
 import '../lib/lite/lite_settings.dart';
 import '../lib/lite/opencode.dart';
 import '../lib/lite/plugin_catalog.dart';
@@ -57,6 +58,16 @@ void main() {
           OpenCodeModelChoice.parse('junk,groq/llama:weird,:primary');
       expect(choices.length, 1);
       expect(choices.single.role, 'primary');
+    });
+  });
+
+  group('gguf server command', () {
+    test('phone-safe args: one slot, small ctx/batch, mmap, log', () {
+      final cmd = GgufEngine.serverCommand('Qwen 3B.Q5_K_M.gguf', 2048, 256);
+      expect(cmd, contains("-m '/root/models/Qwen 3B.Q5_K_M.gguf'"));
+      expect(cmd, contains('-c 2048 -np 1 -b 512 -ub 256'));
+      expect(cmd, contains('--load-mode mmap --no-warmup'));
+      expect(cmd, contains('>>/var/log/lite-gguf.log 2>&1'));
     });
   });
 }
