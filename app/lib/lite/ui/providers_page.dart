@@ -7,14 +7,20 @@ import '../gguf.dart';
 import '../linux_env.dart';
 import '../opencode.dart';
 import '../providers.dart';
+import 'i18n.dart';
 import 'lite_widgets.dart';
 
 /// Settings > Providers & Engine. One project, every engine:
 /// Direct (Pi tools) with Gemini/Groq/NVIDIA/OpenRouter/DeepSeek/
 /// custom OpenAI-compatible, or OpenCode inside Ubuntu. Switching
 /// never touches project files or chat history.
+/// [section]: 'all' | 'provider' (AI Provider tab) | 'engine'
+/// (Agent Engine tab: Direct/OpenCode + multi-model + GGUF).
+/// [embedded] renders without its own page scaffold (settings tab).
 class LiteProvidersPage extends ConsumerStatefulWidget {
-  const LiteProvidersPage({super.key});
+  const LiteProvidersPage({super.key, this.section = 'all', this.embedded = false});
+  final String section;
+  final bool embedded;
 
   @override
   ConsumerState<LiteProvidersPage> createState() => _State();
@@ -129,11 +135,10 @@ class _State extends ConsumerState<LiteProvidersPage> {
       _baseController.text =
           settings.providerBaseUrl('custom', 'https://api.example.com/v1');
     }
-    return LitePage(
-      title: 'Providers & Engine',
-      child: ListView(
-        padding: const EdgeInsets.only(top: 4, bottom: 24),
+    final body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.section != 'provider')
           LiteSettingsSection(
             title: 'Engine',
             footer: const Text(
@@ -167,6 +172,8 @@ class _State extends ConsumerState<LiteProvidersPage> {
               ),
             ],
           ),
+          if (widget.section != 'provider') _multiModelSection(settings, controller),
+          if (widget.section != 'engine')
           for (final preset in providerPresets)
             LiteSettingsSection(
               title: preset.label,
@@ -265,6 +272,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
                 ],
               ],
             ),
+          if (widget.section != 'provider')
           LiteSettingsSection(
             title: 'GGUF local models',
             footer: const Text(
@@ -368,10 +376,39 @@ class _State extends ConsumerState<LiteProvidersPage> {
                   chevron: false,
                   onTap: () async {
                     await controller.setExtra('ggufModel', model.name);
-                    await controller.setExtra('activeProvider', 'gguf');
+                    if (settings.boolExtra('ggufAutoSelect',
+                        fallback: true)) {
+                      await controller.setExtra('activeProvider', 'gguf');
+                    }
                     setState(() => _message =
                         'Selected ${model.name} — chat e gele load hobe');
                   },
+                ),
+              LiteSettingsSwitchTile(
+                icon: AppIcons.model,
+                tint: 3,
+                title: 'Load hole auto Use',
+                subtitle:
+                    'GGUF load/select korlei active provider hoye jabe',
+                value: settings.boolExtra('ggufAutoSelect', fallback: true),
+                onChanged: (v) =>
+                    controller.setBoolExtra('ggufAutoSelect', v),
+              ),
+              if (settings.stringExtra('ggufModel').isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: FilledButton.icon(
+                    icon: const Icon(AppIcons.done, size: 18),
+                    label: Text(
+                        'Use GGUF: ${settings.stringExtra('ggufModel')}'),
+                    onPressed: () async {
+                      await controller.setExtra('activeProvider', 'gguf');
+                      if (mounted) {
+                        setState(() => _message =
+                            'GGUF active provider — chat e message pathalei cholbe');
+                      }
+                    },
+                  ),
                 ),
               LiteSettingsTile(
                 icon: AppIcons.done,
@@ -392,7 +429,111 @@ class _State extends ConsumerState<LiteProvidersPage> {
               child: SelectableText(_message!),
             ),
         ],
+      );
+    if (widget.embedded) return body;
+    return LitePage(
+      title: 'Providers & Engine',
+      child: ListView(
+        padding: const EdgeInsets.only(top: 4, bottom: 24),
+        children: [body],
       ),
+    );
+  }
+
+  /// OpenCode multi-model: pick 2-3 models with roles
+  /// (primary / subagent / compare), used together in one run.
+  Widget _multiModelSection(LiteSettings settings, dynamic controller) {
+    final lang = LiteLang.of(settings);
+    final choices =
+        OpenCodeModelChoice.parse(settings.stringExtra('opencodeModels'));
+    final candidates = <(String, String)>[
+      ('google', settings.modelId),
+      for (final preset in providerPresets)
+        if (preset.id != 'gemini' && preset.id != 'custom')
+          (
+            preset.id,
+            preset.id == 'gguf'
+                ? settings.stringExtra('ggufModel',
+                    fallback: preset.defaultModel)
+                : settings.providerModel(preset.id, preset.defaultModel),
+          ),
+    ];
+    Future<void> save(List<OpenCodeModelChoice> next) =>
+        controller.setExtra(
+            'opencodeModels', OpenCodeModelChoice.encode(next));
+    return LiteSettingsSection(
+      title: lang.t('OpenCode multi-model (2-3 ta eksathe)',
+          'OpenCode multi-model (2-3 together)'),
+      footer: Text(lang.t(
+        'Primary main answer dibe, subagent seta review/improve '
+            'korbe, compare alada answer dibe tulona korar jonno. '
+            'Role chip e tap kore role bodlao. Max 3 ta.',
+        'Primary answers, subagent reviews/improves it, compare '
+            'answers independently. Tap a role chip to change role. '
+            'Max 3 models.',
+      )),
+      children: [
+        if (choices.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+            child: Text(lang.t(
+                'Ekhono model select kora nai — niche theke add koro.',
+                'No model selected yet — add from below.')),
+          ),
+        for (var i = 0; i < choices.length; i++)
+          LiteSettingsTile(
+            icon: AppIcons.model,
+            tint: i,
+            title: choices[i].label,
+            subtitle: choices[i].role,
+            trailing: Wrap(spacing: 6, children: [
+              ActionChip(
+                label: Text(choices[i].role),
+                onPressed: () {
+                  final roles = OpenCodeModelChoice.roles;
+                  final next = [...choices];
+                  next[i] = OpenCodeModelChoice(
+                    choices[i].provider,
+                    choices[i].model,
+                    roles[(roles.indexOf(choices[i].role) + 1) %
+                        roles.length],
+                  );
+                  save(next);
+                },
+              ),
+              IconButton(
+                icon: const Icon(AppIcons.delete, size: 18),
+                onPressed: () => save([...choices]..removeAt(i)),
+              ),
+            ]),
+            chevron: false,
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final (provider, model) in candidates)
+              ActionChip(
+                label: Text('+ $provider/$model'),
+                onPressed: choices.length >= 3 ||
+                        choices.any((c) =>
+                            c.provider == provider && c.model == model)
+                    ? null
+                    : () => save([
+                          ...choices,
+                          OpenCodeModelChoice(
+                            provider,
+                            model,
+                            choices.isEmpty
+                                ? 'primary'
+                                : choices.length == 1
+                                    ? 'subagent'
+                                    : 'compare',
+                          ),
+                        ]),
+              ),
+          ]),
+        ),
+      ],
     );
   }
 }

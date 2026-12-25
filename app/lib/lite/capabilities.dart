@@ -190,6 +190,13 @@ class PluginStore {
     ]);
   }
 
+  /// Install a built-in prompt pack (Plugin Market skill) offline.
+  Future<LitePlugin> installLocal(LitePlugin plugin) async {
+    final plugins = await list();
+    await _save([plugin, ...plugins.where((p) => p.name != plugin.name)]);
+    return plugin;
+  }
+
   Future<void> remove(String name) async {
     final plugins = await list();
     await _save(plugins.where((p) => p.name != name).toList());

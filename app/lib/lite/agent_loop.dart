@@ -331,7 +331,10 @@ Code rules:
         final client = OpenAiCompatClient(
           baseUrl: settings.providerBaseUrl(preset.id, preset.baseUrl),
           apiKey: settings.providerKey(preset.id),
-          modelId: settings.providerModel(preset.id, preset.defaultModel),
+          modelId: preset.id == 'gguf'
+              ? settings.stringExtra('ggufModel',
+                  fallback: preset.defaultModel)
+              : settings.providerModel(preset.id, preset.defaultModel),
         );
         // Text history from the shared contents (tool parts are
         // engine-specific; switching providers keeps the chat).

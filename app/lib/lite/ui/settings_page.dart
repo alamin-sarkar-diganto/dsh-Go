@@ -10,7 +10,10 @@ import 'linux_page.dart';
 import 'liquid_glass_page.dart';
 import 'pet_maker_page.dart';
 import 'providers_page.dart';
+import 'i18n.dart';
 import 'lite_widgets.dart';
+import 'plugin_market_page.dart';
+import '../plugin_catalog.dart';
 import 'model_picker.dart';
 
 /// Settings v1.2: Capability, AI, Agent, Permission, Personalization,
@@ -57,6 +60,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   List<double> _refreshRates = [];
   double? _chatSizeDraft;
   String _settingsQuery = '';
+  String _tab = 'provider';
 
   @override
   void initState() {
@@ -384,32 +388,129 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     final chatSize = _chatSizeDraft ?? settings.doubleExtra('chatSize', fallback: 16);
     final selectedRate = settings.doubleExtra('refreshRate');
 
-    bool sectionVisible(String keywords) =>
-        _settingsQuery.isEmpty ||
-        keywords.toLowerCase().contains(_settingsQuery.toLowerCase());
-
+    final lang = LiteLang.of(settings);
+    final tabs = <(String, String, String, IconData)>[
+      ('provider', 'AI Provider', 'AI Provider', AppIcons.model),
+      ('engine', 'Agent Engine', 'Agent Engine', AppIcons.terminal),
+      ('behavior', 'Agent Behavior', 'Agent Behavior', AppIcons.autoApprove),
+      ('agentic', 'Agentic Tool', 'Agentic Tool', AppIcons.plugin),
+      ('market', 'Plugin Market', 'Plugin Market', AppIcons.pluginInventory),
+      ('linux', 'Linux', 'Linux', AppIcons.terminal),
+      ('package', 'Package', 'Package', AppIcons.archive),
+      ('more', 'Aro', 'More', AppIcons.settings),
+    ];
     return LitePage(
-      title: 'Settings',
-      child: ListView(
-        padding: const EdgeInsets.only(top: 4, bottom: 24),
+      title: lang.t('Settings', 'Settings'),
+      child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-            child: TextField(
-              decoration: const InputDecoration(
-                hintText: 'Search settings (provider, linux, pet, glass…)',
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(999)),
+          // Upre scrollable bar: alada alada button, squeeze hobe na.
+          SizedBox(
+            height: 52,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              children: [
+                for (final (id, bn, en, icon) in tabs) ...[
+                  ChoiceChip(
+                    avatar: Icon(icon, size: 16),
+                    label: Text(lang.t(bn, en)),
+                    selected: _tab == id,
+                    onSelected: (_) => setState(() => _tab = id),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                ChoiceChip(
+                  label: Text(lang.isBn ? 'বাংলা' : 'English'),
+                  selected: false,
+                  onSelected: (_) => controller.setExtra(
+                      'uiLang', lang.isBn ? 'en' : 'bn'),
                 ),
-              ),
-              onChanged: (v) => setState(() => _settingsQuery = v.trim()),
+              ],
             ),
           ),
+          Expanded(
+            child: ListView(
+              key: ValueKey(_tab),
+              padding: const EdgeInsets.only(top: 4, bottom: 24),
+              children: [
+                if (_tab == 'provider')
+                  const LiteProvidersPage(section: 'provider', embedded: true),
+                if (_tab == 'engine')
+                  const LiteProvidersPage(section: 'engine', embedded: true),
+                if (_tab == 'market') const LitePluginMarketBody(),
+                if (_tab == 'linux')
+                  const LiteLinuxPage(mode: 'linux', embedded: true),
+                if (_tab == 'package')
+                  const LiteLinuxPage(mode: 'package', embedded: true),
+                if (_tab == 'linux')
+                  LiteSettingsSection(
+                    title: lang.t('Linux permission', 'Linux permission'),
+                    children: [
+                      boolTile(
+                        AppIcons.terminal,
+                        1,
+                        lang.t('Safe Linux command auto',
+                            'Safe Linux commands auto'),
+                        lang.t(
+                            'Read-only command approval chara cholbe; risky command e approval chaibe',
+                            'Read-only commands run without approval; risky ones ask'),
+                        'linuxSafeAuto',
+                        fallback: true,
+                      ),
+                    ],
+                  ),
+                if (_tab == 'agentic')
+                  LiteSettingsSection(
+                    title: lang.t('Agentic tool gula', 'Agentic tools'),
+                    footer: Text(lang.t(
+                      'Ubuntu thakay Linux tool gulao ekhon use korte parba.',
+                      'With Ubuntu installed, the Linux tools work too.',
+                    )),
+                    children: [
+                      for (final (name, bn, en, needsLinux) in agenticTools)
+                        LiteSettingsTile(
+                          icon: needsLinux
+                              ? AppIcons.terminal
+                              : AppIcons.plugin,
+                          tint: needsLinux ? 1 : 2,
+                          title: name,
+                          subtitle:
+                              '${lang.t(bn, en)}${needsLinux ? ' · Ubuntu' : ''}',
+                          chevron: false,
+                        ),
+                    ],
+                  ),
+                if (_tab == 'more')
+                  LiteSettingsSection(
+                    title: lang.t('Vasha / Language', 'Language'),
+                    footer: Text(lang.t(
+                      'Ekhon Bangladeshi Bangla te ache. Production ready hole English select koro.',
+                      'Bangla now; switch to English for production.',
+                    )),
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                        child: Wrap(spacing: 8, children: [
+                          ChoiceChip(
+                            label: const Text('বাংলা (Bangla)'),
+                            selected: lang.isBn,
+                            onSelected: (_) =>
+                                controller.setExtra('uiLang', 'bn'),
+                          ),
+                          ChoiceChip(
+                            label: const Text('English'),
+                            selected: !lang.isBn,
+                            onSelected: (_) =>
+                                controller.setExtra('uiLang', 'en'),
+                          ),
+                        ]),
+                      ),
+                    ],
+                  ),
           // -------------------------------------------------- Capability
-          if (sectionVisible('ai provider gemini groq openrouter web search plugin capability'))
+          if (_tab == 'agentic')
           LiteSettingsSection(
-            title: 'AI / Providers',
+            title: lang.t('Agentic Tool capability', 'Agentic Tool capability'),
             footer: const Text(
               'Web Search / Website app thekei internet use kore, agent sandbox e internet na thakleo. '
               'Plugin = prompt/skill pack; runtime code plugin Lite e cholbe na.',
@@ -519,62 +620,8 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
 
-          // ---------------------------------------------------- Linux
-          if (sectionVisible('linux ubuntu pack python node git android terminal'))
-          LiteSettingsSection(
-            title: 'Linux & Packs',
-            footer: const Text(
-              'Optional Ubuntu 24.04 shell (PRoot, root lage na). '
-              'Install na korleo chat full chole.',
-            ),
-            children: [
-              LiteSettingsTile(
-                icon: AppIcons.terminal,
-                tint: 1,
-                title: 'Ubuntu 24.04 (optional)',
-                subtitle: 'Install / terminal / package packs — ~1.2 GB+ lagbe',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const LiteLinuxPage(),
-                  ),
-                ),
-              ),
-              boolTile(
-                AppIcons.terminal,
-                1,
-                'Safe Linux commands auto',
-                'Read-only command (ls/cat/grep…) approval chara cholbe; '
-                    'risky/write command e ask mode e approval chaibe',
-                'linuxSafeAuto',
-                fallback: true,
-              ),
-            ],
-          ),
-
-          if (sectionVisible('engine opencode gguf provider pi agent'))
-          LiteSettingsSection(
-            title: 'Agent / Engines',
-            footer: const Text(
-              'Gemini / Groq / NVIDIA / OpenRouter / DeepSeek / custom '
-              'API + Direct (Pi) ba OpenCode engine — same project.',
-            ),
-            children: [
-              LiteSettingsTile(
-                icon: AppIcons.model,
-                tint: 2,
-                title: 'Providers & Engine',
-                subtitle: 'API providers, model picker, OpenCode toggle',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const LiteProvidersPage(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-
           // ---------------------------------------------------------- AI
-          if (sectionVisible('ai model gemini thinking fetch'))
+          if (_tab == 'provider')
           LiteSettingsSection(
             title: 'AI Model',
             footer: const Text(
@@ -647,7 +694,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------------- Agent
-          if (sectionVisible('agent auto github token build push'))
+          if (_tab == 'behavior')
           LiteSettingsSection(
             title: 'Agent Behavior',
             footer: Text(
@@ -739,7 +786,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // -------------------------------------------------- Permission
-          if (sectionVisible('permission phone shizuku accessibility background'))
+          if (_tab == 'agentic')
           LiteSettingsSection(
             title: 'Permission',
             footer: const Text(
@@ -850,7 +897,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // --------------------------------------------- Personalization
-          if (sectionVisible('personalization name prompt soul memory'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Personalization',
             children: [
@@ -876,7 +923,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // -------------------------------------------------- Appearance
-          if (sectionVisible('appearance pet theme accent glass liquid chat size'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Appearance / Pet',
             children: [
@@ -997,7 +1044,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------- Performance
-          if (sectionVisible('performance refresh rate hz'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Performance',
             footer: const Text('Refresh rate display jeta support kore setai dekhabe. Beshi Hz = smooth, battery beshi khabe.'),
@@ -1042,7 +1089,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------- Interface effects
-          if (sectionVisible('effects animation interface'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Interface effects',
             children: [
@@ -1058,7 +1105,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ----------------------------------------------------- General
-          if (sectionVisible('general background system permission'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'General',
             footer: const Text(
@@ -1085,7 +1132,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------ Notification
-          if (sectionVisible('notification alert'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Notification',
             children: [
@@ -1122,7 +1169,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ----------------------------------------------- Help & About
-          if (sectionVisible('help about version'))
+          if (_tab == 'more')
           LiteSettingsSection(
             title: 'Help / About',
             footer: const Text(
@@ -1133,7 +1180,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             ),
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.3.0'),
+              const LiteInfoRow(label: 'Version', value: '1.7.0'),
               const LiteInfoRow(label: 'License', value: 'AGPL-3.0'),
               const LiteInfoRow(label: 'Runtime', value: 'None (Gemini direct API)'),
               const LiteInfoRow(label: 'Max file', value: '5 GB attach / share'),
@@ -1292,6 +1339,9 @@ class _TextFieldRow extends StatelessWidget {
               const SizedBox(width: 10),
               FilledButton(onPressed: onSave, child: const Text('Save')),
             ],
+          ),
+              ],
+            ),
           ),
         ],
       ),

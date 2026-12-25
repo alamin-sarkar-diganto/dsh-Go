@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../ui/theme/theme.dart';
+import '../gguf.dart';
+import '../linux_env.dart';
 import 'agent_bridge.dart';
 import 'lite_widgets.dart';
 
@@ -50,6 +52,48 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
 
   /// Display names from the last fetch in this sheet, by model id.
   Map<String, String> _displayNames = const {};
+  List<({String name, int bytes, String quant})> _ggufModels = const [];
+  bool _ggufLoaded = false;
+  bool _ggufBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadGguf();
+  }
+
+  Future<void> _loadGguf() async {
+    try {
+      final models = await GgufEngine().listModels();
+      final loaded = await GgufEngine().isLoaded();
+      if (mounted) {
+        setState(() {
+          _ggufModels = models;
+          _ggufLoaded = loaded;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _useGguf(String name) async {
+    if (_ggufBusy) return;
+    setState(() => _ggufBusy = true);
+    try {
+      final controller = ref.read(liteSettingsProvider.notifier);
+      await controller.setExtra('ggufModel', name);
+      await controller.setExtra('activeProvider', 'gguf');
+      if (!await GgufEngine().isLoaded()) await GgufEngine().load(name);
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _message = 'GGUF fail: $e';
+          _messageOk = false;
+          _ggufBusy = false;
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -106,6 +150,9 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
 
   Future<void> _select(String modelId) async {
     await ref.read(liteSettingsProvider.notifier).setModelId(modelId);
+    await ref
+        .read(liteSettingsProvider.notifier)
+        .setExtra('activeProvider', 'gemini');
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -220,6 +267,38 @@ class _ModelPickerSheetState extends ConsumerState<_ModelPickerSheet> {
                       ),
                     ),
                   ],
+                ),
+              ],
+              if (_ggufModels.isNotEmpty ||
+                  settings.stringExtra('ggufModel').isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text(
+                  'GGUF local ${_ggufLoaded ? '(loaded)' : ''}',
+                  style: theme.textTheme.labelLarge
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Material(
+                  type: MaterialType.transparency,
+                  child: Column(children: [
+                    for (final model in _ggufModels)
+                      LiteListRow(
+                        icon: AppIcons.archive,
+                        title: 'GGUF: ${model.name}',
+                        subtitle:
+                            '${LinuxEnv.formatBytes(model.bytes)} · ${model.quant}'
+                            '${settings.activeProvider == 'gguf' && settings.stringExtra('ggufModel') == model.name ? ' · active' : ''}',
+                        selected: settings.activeProvider == 'gguf' &&
+                            settings.stringExtra('ggufModel') == model.name,
+                        chevron: false,
+                        trailing: FilledButton(
+                          onPressed:
+                              _ggufBusy ? null : () => _useGguf(model.name),
+                          child: Text(_ggufBusy ? '…' : 'Use'),
+                        ),
+                        onTap: () => _useGguf(model.name),
+                      ),
+                  ]),
                 ),
               ],
               const SizedBox(height: 14),

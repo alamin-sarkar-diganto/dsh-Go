@@ -8,8 +8,12 @@ import 'lite_widgets.dart';
 
 /// Settings > Linux Environment (optional). Status, install/resume,
 /// storage honesty, delete/reset. Chat works without this installed.
+/// [mode]: 'all' | 'linux' (Ubuntu/terminal/storage only) |
+/// 'package' (package packs only, alada tab). [embedded] = no scaffold.
 class LiteLinuxPage extends StatefulWidget {
-  const LiteLinuxPage({super.key});
+  const LiteLinuxPage({super.key, this.mode = 'all', this.embedded = false});
+  final String mode;
+  final bool embedded;
 
   @override
   State<LiteLinuxPage> createState() => _LiteLinuxPageState();
@@ -174,11 +178,10 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final s = _status;
-    return LitePage(
-      title: 'Linux Environment',
-      child: ListView(
-        padding: const EdgeInsets.only(top: 4, bottom: 24),
+    final body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.mode != 'package')
           LiteSettingsSection(
             title: 'Ubuntu 24.04 (optional)',
             footer: const Text(
@@ -258,7 +261,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 ),
             ],
           ),
-          if (s?.ready ?? false) ...[
+          if ((s?.ready ?? false) && widget.mode != 'package')
             LiteSettingsSection(
               title: 'Terminal & agent tool',
               footer: const Text(
@@ -283,6 +286,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 ),
               ],
             ),
+          if ((s?.ready ?? false) && widget.mode != 'linux')
             LiteSettingsSection(
               title: 'Package packs',
               footer: const Text(
@@ -351,8 +355,16 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                   ),
               ],
             ),
-          ],
-          if ((s?.log.isNotEmpty ?? false))
+          if (widget.mode == 'package' && !(s?.ready ?? false))
+            LiteSettingsSection(
+              title: 'Package packs',
+              footer: const Text(
+                  'Package install korte age Linux tab theke Ubuntu '
+                  'install koro. Ubuntu ready hole ekhane Python, Node, '
+                  'Git, Build tools, Android pack paba.'),
+              children: const [],
+            ),
+          if ((s?.log.isNotEmpty ?? false) && widget.mode != 'package')
             LiteSettingsSection(
               title: 'Install log',
               footer: const Text(
@@ -368,6 +380,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 ),
               ],
             ),
+          if (widget.mode != 'package')
           LiteSettingsSection(
             title: 'Storage & device',
             children: [
@@ -406,6 +419,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
               ),
             ],
           ),
+          if (widget.mode != 'package')
           LiteSettingsSection(
             title: 'Licenses',
             footer: const Text(

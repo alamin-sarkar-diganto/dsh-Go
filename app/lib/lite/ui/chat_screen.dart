@@ -10,6 +10,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../ui/common/empty_view.dart';
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
+import '../gguf.dart';
+import '../linux_env.dart';
 import '../pets.dart';
 import 'pet_maker_page.dart';
 import '../zip_tools.dart';
@@ -31,6 +33,7 @@ class LiteChatScreen extends StatefulWidget {
     this.mode = 'project',
     this.onNewChat,
     this.onOpenModelPicker,
+    this.onSetExtra,
   });
 
   final LiteAgentBridge bridge;
@@ -44,6 +47,9 @@ class LiteChatScreen extends StatefulWidget {
   final String mode;
   final VoidCallback? onNewChat;
   final VoidCallback? onOpenModelPicker;
+
+  /// Persist a settings extra (GGUF select/use from chat panel).
+  final Future<void> Function(String key, String value)? onSetExtra;
 
   @override
   State<LiteChatScreen> createState() => _LiteChatScreenState();
@@ -78,6 +84,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   bool _terminalOpen = true;
   _PendingApproval? _approval;
   StreamSubscription<LiteAgentEvent>? _subscription;
+  bool? _ggufLoaded;
+  bool _ggufBusy = false;
+  Timer? _ggufTimer;
 
   bool get _isPlayground => widget.mode == 'playground';
   double get _chatSize => widget.settings.doubleExtra('chatSize', fallback: 16).clamp(12, 22).toDouble();
@@ -96,6 +105,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     super.initState();
     _composer.addListener(_onComposerChanged);
     _loadHistory();
+    _refreshGguf();
+    _ggufTimer =
+        Timer.periodic(const Duration(seconds: 20), (_) => _refreshGguf());
   }
 
   void _onComposerChanged() {
@@ -121,10 +133,136 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
     if (_approval != null && !_approval!.completer.isCompleted) {
       _approval!.completer.complete(false);
     }
+    _ggufTimer?.cancel();
     _composer.removeListener(_onComposerChanged);
     _composer.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshGguf() async {
+    try {
+      final loaded = await GgufEngine().isLoaded();
+      if (mounted && loaded != _ggufLoaded) {
+        setState(() => _ggufLoaded = loaded);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _useGguf(String name, {bool load = true}) async {
+    if (_ggufBusy) return;
+    setState(() => _ggufBusy = true);
+    try {
+      await widget.onSetExtra?.call('ggufModel', name);
+      await widget.onSetExtra?.call('activeProvider', 'gguf');
+      if (load && !await GgufEngine().isLoaded()) {
+        await GgufEngine().load(name);
+      }
+      await _refreshGguf();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('GGUF use hocche: $name — message pathao')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('GGUF fail: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _ggufBusy = false);
+    }
+  }
+
+  /// GGUF control sheet from chat: status, Use, load/unload, switch.
+  Future<void> _openGgufSheet() async {
+    final models = await GgufEngine()
+        .listModels()
+        .catchError((_) => <({String name, int bytes, String quant})>[]);
+    await _refreshGguf();
+    if (!mounted) return;
+    final selected = widget.settings.stringExtra('ggufModel');
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('GGUF local model',
+                  style: Theme.of(ctx).textTheme.titleMedium),
+              const SizedBox(height: 6),
+              Text(
+                selected.isEmpty
+                    ? 'Model select kora nai'
+                    : '$selected · ${_ggufLoaded == true ? 'loaded' : 'not loaded'}'
+                        '${widget.settings.activeProvider == 'gguf' ? ' · active provider' : ''}',
+              ),
+              const SizedBox(height: 14),
+              if (selected.isNotEmpty)
+                FilledButton.icon(
+                  icon: const Icon(AppIcons.done, size: 18),
+                  label: Text('Use $selected'),
+                  onPressed: _ggufBusy
+                      ? null
+                      : () {
+                          Navigator.pop(ctx);
+                          _useGguf(selected);
+                        },
+                ),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, children: [
+                OutlinedButton(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await GgufEngine().unload();
+                    await _refreshGguf();
+                  },
+                  child: const Text('Unload'),
+                ),
+                OutlinedButton(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    final name = await GgufEngine().pickAndImportModel();
+                    if (name != null) {
+                      if (widget.settings
+                          .boolExtra('ggufAutoSelect', fallback: true)) {
+                        await _useGguf(name);
+                      } else {
+                        await widget.onSetExtra?.call('ggufModel', name);
+                      }
+                    }
+                  },
+                  child: const Text('Load .gguf file'),
+                ),
+              ]),
+              if (models.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('Switch model',
+                    style: Theme.of(ctx).textTheme.labelLarge),
+                for (final model in models)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(AppIcons.model, size: 18),
+                    title: Text(model.name),
+                    subtitle: Text(
+                        '${LinuxEnv.formatBytes(model.bytes)} · ${model.quant}'),
+                    trailing: model.name == selected
+                        ? const Icon(AppIcons.done, size: 18)
+                        : null,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _useGguf(model.name);
+                    },
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadHistory() async {
@@ -616,10 +754,55 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 84),
                           child: Text(
-                            widget.settings.modelId,
+                            widget.settings.activeProvider == 'gguf' &&
+                                    widget.settings
+                                        .stringExtra('ggufModel')
+                                        .isNotEmpty
+                                ? 'GGUF: ${widget.settings.stringExtra('ggufModel')}'
+                                : widget.settings.modelId,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GlassSurface(
+                    tier: GlassTier.pill,
+                    stadium: true,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    onTap: _ggufBusy ? null : _openGgufSheet,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _ggufLoaded == true
+                              ? AppIcons.done
+                              : AppIcons.archive,
+                          size: 14,
+                          color: _ggufLoaded == true
+                              ? scheme.primary
+                              : scheme.onSurface,
+                        ),
+                        const SizedBox(width: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 110),
+                          child: Text(
+                            _ggufBusy
+                                ? 'GGUF…'
+                                : widget.settings
+                                        .stringExtra('ggufModel')
+                                        .isEmpty
+                                    ? 'GGUF'
+                                    : 'GGUF ${_ggufLoaded == true ? 'loaded' : 'use'}: '
+                                        '${widget.settings.stringExtra('ggufModel')}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium
+                                ?.copyWith(color: scheme.onSurface),
                           ),
                         ),
                       ],

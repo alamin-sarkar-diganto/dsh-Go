@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import 'linux_env.dart';
 import 'lite_settings.dart';
+import 'gguf.dart';
 import 'providers.dart';
 
 /// OpenCode engine (optional, inside Ubuntu/PRoot). Pi tools and
@@ -14,6 +15,37 @@ import 'providers.dart';
 /// the same Project/Playground workspace. Server binds loopback
 /// only with a random password; provider keys are passed to the
 /// server process environment, never written into the config file.
+/// One selected OpenCode model with a role: primary (main answer),
+/// subagent (reviews/improves the primary answer), compare
+/// (independent answer shown for comparison). Max 3 together.
+/// Stored in settings extras `opencodeModels` as
+/// `provider/model:role,provider/model:role`.
+class OpenCodeModelChoice {
+  const OpenCodeModelChoice(this.provider, this.model, this.role);
+  final String provider;
+  final String model;
+  final String role;
+  String get label => '$provider/$model';
+  static const roles = ['primary', 'subagent', 'compare'];
+  static List<OpenCodeModelChoice> parse(String raw) {
+    final out = <OpenCodeModelChoice>[];
+    for (final part in raw.split(',')) {
+      final seg = part.trim().split(':');
+      if (seg.length != 2) continue;
+      final slash = seg[0].indexOf('/');
+      if (slash <= 0 || slash == seg[0].length - 1) continue;
+      final role = roles.contains(seg[1]) ? seg[1] : 'primary';
+      out.add(OpenCodeModelChoice(
+          seg[0].substring(0, slash), seg[0].substring(slash + 1), role));
+      if (out.length == 3) break;
+    }
+    return out;
+  }
+
+  static String encode(List<OpenCodeModelChoice> choices) =>
+      choices.take(3).map((c) => '${c.label}:${c.role}').join(',');
+}
+
 class OpenCodeEngine {
   OpenCodeEngine({MethodChannel? channel, LinuxEnv? linux})
       : _channel = channel ?? const MethodChannel('lite_agent/linux'),
@@ -126,7 +158,33 @@ class OpenCodeEngine {
     final rootfs = await _linux.rootfsDir();
     final env = <String, String>{};
     final providers = <String, dynamic>{};
+    final selected = OpenCodeModelChoice.parse(
+        settings.stringExtra('opencodeModels'));
     for (final preset in providerPresets) {
+      if (preset.id == 'gguf') {
+        // Local GGUF via llama-server loopback: no real key needed,
+        // dummy env key so OpenCode can use it like any provider.
+        final ggufModel = settings.stringExtra('ggufModel');
+        if (ggufModel.isEmpty &&
+            !selected.any((c) => c.provider == 'gguf')) {
+          continue;
+        }
+        env['LITE_GGUF_API_KEY'] = 'local';
+        providers['gguf'] = {
+          'npm': '@ai-sdk/openai-compatible',
+          'name': preset.label,
+          'options': {
+            'baseURL': preset.baseUrl,
+            'apiKey': '{env:LITE_GGUF_API_KEY}',
+          },
+          'models': {
+            if (ggufModel.isNotEmpty) ggufModel: {},
+            for (final c in selected.where((c) => c.provider == 'gguf'))
+              c.model: {},
+          },
+        };
+        continue;
+      }
       final key = settings.providerKey(preset.id);
       if (key.trim().isEmpty) continue;
       final envName = 'LITE_${preset.id.toUpperCase()}_API_KEY';
@@ -147,6 +205,10 @@ class OpenCodeEngine {
           },
           'models': {
             settings.providerModel(preset.id, preset.defaultModel): {},
+            for (final c in selected.where(
+                (c) => c.provider == preset.id ||
+                    (preset.nativeGemini && c.provider == 'google')))
+              c.model: {},
           },
         };
       }
@@ -216,16 +278,83 @@ class OpenCodeEngine {
     required String workspaceGuestPath,
     void Function(String line)? onProgress,
   }) async {
+    final choices = OpenCodeModelChoice.parse(
+        settings.stringExtra('opencodeModels'));
+    if (choices.length <= 1) {
+      return _runOne(
+        settings: settings,
+        prompt: prompt,
+        workspaceGuestPath: workspaceGuestPath,
+        onProgress: onProgress,
+        choice: choices.isEmpty ? null : choices.first,
+      );
+    }
+    // 2-3 models together: primary answers, subagent reviews it,
+    // compare answers independently. Sequential on purpose (phone).
+    final primary = choices.firstWhere((c) => c.role == 'primary',
+        orElse: () => choices.first);
+    onProgress?.call('OpenCode primary: ${primary.label}');
+    final main = await _runOne(
+      settings: settings,
+      prompt: prompt,
+      workspaceGuestPath: workspaceGuestPath,
+      onProgress: onProgress,
+      choice: primary,
+    );
+    final out = StringBuffer(main);
+    for (final choice in choices.where((c) => c != primary)) {
+      onProgress?.call('OpenCode ${choice.role}: ${choice.label}');
+      final text = await _runOne(
+        settings: settings,
+        prompt: choice.role == 'subagent'
+            ? 'Review and improve this answer. Fix mistakes, add what '
+                'is missing, keep it concise.\n\nUser request: $prompt'
+                '\n\nPrimary answer:\n$main'
+            : prompt,
+        workspaceGuestPath: workspaceGuestPath,
+        onProgress: onProgress,
+        choice: choice,
+      );
+      out.write(
+          '\n\n--- ${choice.role} (${choice.label}) ---\n$text');
+    }
+    return out.toString();
+  }
+
+  Future<String> _runOne({
+    required LiteSettings settings,
+    required String prompt,
+    required String workspaceGuestPath,
+    void Function(String line)? onProgress,
+    OpenCodeModelChoice? choice,
+  }) async {
     if (!await isInstalled()) {
       throw ProviderException(
           'OpenCode is not installed. Settings > Linux Environment > '
           'OpenCode > Install (127.6 MB), or switch engine back to Direct.');
     }
-    final preset = providerById(settings.activeProvider);
-    final providerId = preset.nativeGemini ? 'google' : preset.id;
-    final modelId = preset.nativeGemini
-        ? settings.modelId
-        : settings.providerModel(preset.id, preset.defaultModel);
+    final preset = providerById(choice?.provider == 'google'
+        ? 'gemini'
+        : (choice?.provider ?? settings.activeProvider));
+    final providerId = choice?.provider ??
+        (preset.nativeGemini ? 'google' : preset.id);
+    final modelId = choice?.model ??
+        (preset.nativeGemini
+            ? settings.modelId
+            : preset.id == 'gguf'
+                ? settings.stringExtra('ggufModel',
+                    fallback: preset.defaultModel)
+                : settings.providerModel(preset.id, preset.defaultModel));
+    if (providerId == 'gguf' && !await GgufEngine().isLoaded()) {
+      final name = settings.stringExtra('ggufModel');
+      if (name.isEmpty) {
+        throw ProviderException(
+            'No GGUF model selected. Chat panel GGUF chip theke model '
+            'load kore Use chap dao.');
+      }
+      onProgress?.call('Loading GGUF model $name…');
+      await GgufEngine().load(name);
+    }
     try {
       await startServer(settings);
       onProgress?.call('OpenCode server ready (127.0.0.1:$port)');

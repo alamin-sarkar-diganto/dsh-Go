@@ -451,6 +451,10 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                       onProjectUpdated: _onProjectUpdated,
                       onOpenSettings: _openSettings,
                       onNewProject: _newProject,
+                      onOpenModelPicker: _openModelPicker,
+                      onSetExtra: (key, value) => ref
+                          .read(liteSettingsProvider.notifier)
+                          .setExtra(key, value),
                     ),
             ),
           ],
@@ -462,101 +466,108 @@ class _LiteShellState extends ConsumerState<LiteShell> {
   Widget _topBar(BuildContext context, LiteProject? project, LiteSettings settings) {
     final theme = Theme.of(context);
     final topPad = MediaQuery.paddingOf(context).top;
+    final ggufName = settings.stringExtra('ggufModel');
+    final modelLabel = settings.activeProvider == 'gguf' && ggufName.isNotEmpty
+        ? 'GGUF: $ggufName'
+        : settings.modelId;
+    Widget circleButton(IconData icon, VoidCallback? onTap, String label,
+        {bool busy = false}) {
+      return Semantics(
+        button: true,
+        label: label,
+        child: GlassSurface(
+          tier: GlassTier.chrome,
+          circle: true,
+          onTap: onTap,
+          // 48dp touch target: build icon squeezed/click-miss fix.
+          child: SizedBox.square(
+            dimension: 48,
+            child: busy
+                ? const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(icon, size: 21, color: theme.colorScheme.onSurface),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: EdgeInsets.fromLTRB(12, topPad + 8, 12, 8),
       child: Row(
         children: [
-          GlassSurface(
-            tier: GlassTier.chrome,
-            circle: true,
-            onTap: () => _scaffoldKey.currentState?.openDrawer(),
-            child: SizedBox.square(
-              dimension: 40,
-              child: Icon(AppIcons.menu, size: 20, color: theme.colorScheme.onSurface),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: GlassSurface(
-              tier: GlassTier.chrome,
-              stadium: true,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              onTap: () => _scaffoldKey.currentState?.openDrawer(),
-              child: Text(
-                _isPlayground ? 'Playground chat' : (project?.name ?? 'Lite Agent'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GlassSurface(
-            tier: GlassTier.chrome,
-            stadium: true,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            onTap: _openModelPicker,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(AppIcons.model, size: 15, color: theme.colorScheme.onSurfaceVariant),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 76),
-                  child: Text(
-                    settings.modelId,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge,
+          circleButton(AppIcons.menu,
+              () => _scaffoldKey.currentState?.openDrawer(), 'Menu'),
+          const SizedBox(width: 10),
+          // Horizontally scrollable button bar: buttons never squeeze,
+          // overflow scrolls instead (build icon stays tappable).
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  GlassSurface(
+                    tier: GlassTier.chrome,
+                    stadium: true,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                    onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      child: Text(
+                        _isPlayground
+                            ? 'Playground chat'
+                            : (project?.name ?? 'Lite Agent'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          GlassSurface(
-            tier: GlassTier.chrome,
-            circle: true,
-            onTap: _newChat,
-            child: SizedBox.square(
-              dimension: 40,
-              child: Icon(AppIcons.newChat, size: 20, color: theme.colorScheme.onSurface),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GlassSurface(
-            tier: GlassTier.chrome,
-            circle: true,
-            onTap: _exporting ? null : _exportZip,
-            child: SizedBox.square(
-              dimension: 40,
-              child: _exporting
-                  ? const Padding(padding: EdgeInsets.all(11), child: CircularProgressIndicator(strokeWidth: 2))
-                  : Icon(AppIcons.archive, size: 20, color: theme.colorScheme.onSurface),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GlassSurface(
-            tier: GlassTier.chrome,
-            circle: true,
-            onTap: _openIde,
-            child: SizedBox.square(
-              dimension: 40,
-              child: Icon(Icons.code, size: 20, color: theme.colorScheme.onSurface),
-            ),
-          ),
-          if (project != null && !_isPlayground) ...[
-            const SizedBox(width: 8),
-            GlassSurface(
-              tier: GlassTier.chrome,
-              circle: true,
-              onTap: _openBuild,
-              child: SizedBox.square(
-                dimension: 40,
-                child: Icon(AppIcons.working, size: 20, color: theme.colorScheme.onSurface),
+                  const SizedBox(width: 10),
+                  GlassSurface(
+                    tier: GlassTier.chrome,
+                    stadium: true,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    onTap: _openModelPicker,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(AppIcons.model,
+                            size: 16,
+                            color: theme.colorScheme.onSurfaceVariant),
+                        const SizedBox(width: 6),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 130),
+                          child: Text(
+                            modelLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  circleButton(AppIcons.newChat, _newChat, 'New chat'),
+                  const SizedBox(width: 10),
+                  circleButton(AppIcons.archive,
+                      _exporting ? null : _exportZip, 'Export zip',
+                      busy: _exporting),
+                  const SizedBox(width: 10),
+                  circleButton(Icons.code, _openIde, 'IDE'),
+                  if (project != null && !_isPlayground) ...[
+                    const SizedBox(width: 10),
+                    circleButton(AppIcons.working, _openBuild, 'Build APK'),
+                  ],
+                  const SizedBox(width: 4),
+                ],
               ),
             ),
-          ],
+          ),
         ],
       ),
     );
