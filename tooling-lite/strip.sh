@@ -7,10 +7,13 @@ cd "$(git rev-parse --show-toplevel)"
 # Whole subsystems that Lite Agent does not ship.
 rm -rf runtime market sdk services site infra examples docs tooling \
   packages app/ios app/macos app/windows app/linux app/ohos app/web \
-  app/test app/integration_test app/tool app/l10n.yaml app/shaders/fx/voice_ring_refract.frag \
+  app/integration_test app/tool app/l10n.yaml app/shaders/fx/voice_ring_refract.frag \
   app/shaders/fx/metal_liquid.frag app/shaders/fx/distortion_wave_lens.frag \
   app/shaders/fx/distortion_wave_band.frag app/shaders/fx/img_fx_field.frag \
   app/shaders/fx/img_fx_mosaic.frag
+
+# Tests: keep only Lite Agent tests.
+find app/test -mindepth 1 -maxdepth 1 ! -name 'lite_*_test.dart' ! -name 'flutter_test_config.dart' -exec rm -rf {} +
 
 # Feature UI + state that Lite Agent does not ship (UI lock: kept screens stay).
 # Keep only ui/theme, ui/common and the settings tile pattern; every other
