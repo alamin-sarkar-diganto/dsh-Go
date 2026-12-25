@@ -380,14 +380,14 @@ class LinuxEnvHandler(private val activity: Activity) {
         pb.redirectErrorStream(true)
         val process = pb.start()
         val output = StringBuilder()
-        @Volatile var truncated = false
+        val truncatedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val reader = Thread {
             process.inputStream.bufferedReader().forEachLine {
                 synchronized(output) {
                     if (output.length < 200_000) {
                         output.append(it).append('\n')
                     } else {
-                        truncated = true
+                        truncatedFlag.set(true)
                     }
                 }
             }
@@ -401,7 +401,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                 "exitCode" to -1,
                 "output" to synchronized(output) { output.toString() },
                 "timedOut" to true,
-                "truncated" to truncated,
+                "truncated" to truncatedFlag.get(),
             )
         }
         reader.join(2000)
@@ -409,7 +409,7 @@ class LinuxEnvHandler(private val activity: Activity) {
             "exitCode" to process.exitValue(),
             "output" to synchronized(output) { output.toString() },
             "timedOut" to false,
-            "truncated" to truncated,
+            "truncated" to truncatedFlag.get(),
         )
     }
 
