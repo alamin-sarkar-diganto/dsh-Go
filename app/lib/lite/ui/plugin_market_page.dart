@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
@@ -30,6 +31,7 @@ class _State extends ConsumerState<LitePluginMarketBody> {
   bool _linuxReady = false;
   String _filter = 'all';
   String? _message;
+  DateTime? _marketUpdated;
 
   @override
   void initState() {
@@ -46,6 +48,15 @@ class _State extends ConsumerState<LitePluginMarketBody> {
   Future<void> _load() async {
     try {
       final installed = await _store.list();
+      // Daily auto-update: registry refresh once per day on open.
+      final prefs = await SharedPreferences.getInstance();
+      final last = prefs.getInt('lite.marketRefreshedAt') ?? 0;
+      _marketUpdated =
+          last == 0 ? null : DateTime.fromMillisecondsSinceEpoch(last);
+      if (DateTime.now().millisecondsSinceEpoch - last >
+          const Duration(days: 1).inMilliseconds) {
+        _loadMarket();
+      }
       final status = await LinuxEnv().status();
       if (mounted) {
         setState(() {
@@ -101,9 +112,58 @@ class _State extends ConsumerState<LitePluginMarketBody> {
     setState(() => _busy = true);
     try {
       final market = await _store.marketList();
-      if (mounted) setState(() => _market = market);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+          'lite.marketRefreshedAt', DateTime.now().millisecondsSinceEpoch);
+      if (mounted) {
+        setState(() {
+          _market = market;
+          _marketUpdated = DateTime.now();
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _message = 'Market load fail: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _installOther(LitePlugin plugin) async {
+    final lang = LiteLang.of(ref.read(liteSettingsProvider));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(lang.t('Safety warning', 'Safety warning')),
+        content: Text(lang.t(
+          'Onner plugin install korteso. Plugin er instruction agent '
+              'follow korbe — biswas na hole install koiro na. Runtime '
+              'plugin hole reference hisebe thakbe, code cholbe na.',
+          'You are installing someone else\'s plugin. The agent will '
+              'follow its instructions — only install if you trust it. '
+              'Runtime plugins stay reference-only; no code runs.',
+        )),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(lang.t('Na', 'Cancel'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Install')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _busy = true);
+    try {
+      final installed = await _store.install(plugin.source);
+      await _load();
+      if (mounted) {
+        setState(() => _message = installed.compatible
+            ? '"${installed.name}" install + enable hoise'
+            : '"${installed.name}" install hoise (reference): ${installed.note}');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _message = 'Install fail: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -266,8 +326,9 @@ class _State extends ConsumerState<LitePluginMarketBody> {
               tint: 6,
               title: lang.t('Market list ano', 'Load market list'),
               subtitle: _market.isEmpty
-                  ? lang.t('Tap kore list dekho', 'Tap to load the list')
-                  : '${_market.length} plugin',
+                  ? lang.t('Tap kore list dekho (protidin auto-update hoy)',
+                      'Tap to load (auto-updates daily)')
+                  : '${_market.length} plugin · updated ${_marketUpdated?.toString().substring(0, 16) ?? ''}',
               chevron: false,
               onTap: _busy ? null : _loadMarket,
             ),
@@ -277,6 +338,13 @@ class _State extends ConsumerState<LitePluginMarketBody> {
                 tint: 6,
                 title: plugin.name,
                 subtitle: plugin.note,
+                trailing: _isInstalled(plugin.name)
+                    ? const Icon(AppIcons.done, size: 18)
+                    : FilledButton(
+                        onPressed:
+                            _busy ? null : () => _installOther(plugin),
+                        child: const Text('Install'),
+                      ),
                 chevron: false,
               ),
           ],

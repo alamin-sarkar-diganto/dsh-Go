@@ -327,7 +327,7 @@ class PluginStore {
         if (!name.endsWith('.json')) continue;
         out.add(LitePlugin(
           name: name.replaceAll('.json', ''),
-          source: entry['html_url'] as String? ?? '',
+          source: entry['download_url'] as String? ?? entry['html_url'] as String? ?? '',
           description: 'DSH Go market plugin',
           compatible: false,
           note:
