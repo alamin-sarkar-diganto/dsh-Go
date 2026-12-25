@@ -276,7 +276,8 @@ class LinuxEnv {
       if (response.statusCode == 416) {
         existing = 0;
         await part.delete().catchError((_) => part);
-        return _download(base, onProgress);
+        await _download(base, onProgress);
+        return;
       }
       if (response.statusCode != 200 && response.statusCode != 206) {
         throw StateError('Download failed: HTTP ${response.statusCode}');
