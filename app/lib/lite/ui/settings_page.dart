@@ -7,6 +7,7 @@ import '../capabilities.dart';
 import 'agent_bridge.dart';
 import 'appearance.dart';
 import 'linux_page.dart';
+import 'liquid_glass_page.dart';
 import 'pet_maker_page.dart';
 import 'providers_page.dart';
 import 'lite_widgets.dart';
@@ -55,6 +56,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   bool _phoneBusy = false;
   List<double> _refreshRates = [];
   double? _chatSizeDraft;
+  String _settingsQuery = '';
 
   @override
   void initState() {
@@ -382,14 +384,32 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     final chatSize = _chatSizeDraft ?? settings.doubleExtra('chatSize', fallback: 16);
     final selectedRate = settings.doubleExtra('refreshRate');
 
+    bool sectionVisible(String keywords) =>
+        _settingsQuery.isEmpty ||
+        keywords.toLowerCase().contains(_settingsQuery.toLowerCase());
+
     return LitePage(
       title: 'Settings',
       child: ListView(
         padding: const EdgeInsets.only(top: 4, bottom: 24),
         children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: TextField(
+              decoration: const InputDecoration(
+                hintText: 'Search settings (provider, linux, pet, glass…)',
+                prefixIcon: Icon(Icons.search),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.all(Radius.circular(999)),
+                ),
+              ),
+              onChanged: (v) => setState(() => _settingsQuery = v.trim()),
+            ),
+          ),
           // -------------------------------------------------- Capability
+          if (sectionVisible('ai provider gemini groq openrouter web search plugin capability'))
           LiteSettingsSection(
-            title: 'Capability',
+            title: 'AI / Providers',
             footer: const Text(
               'Web Search / Website app thekei internet use kore, agent sandbox e internet na thakleo. '
               'Plugin = prompt/skill pack; runtime code plugin Lite e cholbe na.',
@@ -500,8 +520,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
 
 
           // ---------------------------------------------------- Linux
+          if (sectionVisible('linux ubuntu pack python node git android terminal'))
           LiteSettingsSection(
-            title: 'Linux Environment',
+            title: 'Linux & Packs',
             footer: const Text(
               'Optional Ubuntu 24.04 shell (PRoot, root lage na). '
               'Install na korleo chat full chole.',
@@ -530,8 +551,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             ],
           ),
 
+          if (sectionVisible('engine opencode gguf provider pi agent'))
           LiteSettingsSection(
-            title: 'Providers & Engine',
+            title: 'Agent / Engines',
             footer: const Text(
               'Gemini / Groq / NVIDIA / OpenRouter / DeepSeek / custom '
               'API + Direct (Pi) ba OpenCode engine — same project.',
@@ -552,8 +574,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ---------------------------------------------------------- AI
+          if (sectionVisible('ai model gemini thinking fetch'))
           LiteSettingsSection(
-            title: 'AI',
+            title: 'AI Model',
             footer: const Text(
               'Your own Google AI Studio key. Stored in Android secure storage on this phone only.',
             ),
@@ -624,8 +647,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------------- Agent
+          if (sectionVisible('agent auto github token build push'))
           LiteSettingsSection(
-            title: 'Agent',
+            title: 'Agent Behavior',
             footer: Text(
               settings.fullAuto
                   ? 'Full auto: the agent pushes and builds without asking.'
@@ -715,6 +739,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // -------------------------------------------------- Permission
+          if (sectionVisible('permission phone shizuku accessibility background'))
           LiteSettingsSection(
             title: 'Permission',
             footer: const Text(
@@ -825,6 +850,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // --------------------------------------------- Personalization
+          if (sectionVisible('personalization name prompt soul memory'))
           LiteSettingsSection(
             title: 'Personalization',
             children: [
@@ -850,8 +876,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // -------------------------------------------------- Appearance
+          if (sectionVisible('appearance pet theme accent glass liquid chat size'))
           LiteSettingsSection(
-            title: 'Appearance',
+            title: 'Appearance / Pet',
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -945,6 +972,17 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               ),
               boolTile(AppIcons.pet, 1, 'Pets', 'Composer er upore pet dekhabe', 'pets', fallback: true),
               LiteSettingsTile(
+                icon: Icons.blur_on,
+                tint: 3,
+                title: 'Liquid Glass',
+                subtitle: 'Editable glass cards: blur, transparency, squish/spring, presets',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LiteLiquidGlassPage(),
+                  ),
+                ),
+              ),
+              LiteSettingsTile(
                 icon: AppIcons.pet,
                 tint: 1,
                 title: 'Custom Pet Maker',
@@ -959,6 +997,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------- Performance
+          if (sectionVisible('performance refresh rate hz'))
           LiteSettingsSection(
             title: 'Performance',
             footer: const Text('Refresh rate display jeta support kore setai dekhabe. Beshi Hz = smooth, battery beshi khabe.'),
@@ -1003,6 +1042,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------- Interface effects
+          if (sectionVisible('effects animation interface'))
           LiteSettingsSection(
             title: 'Interface effects',
             children: [
@@ -1018,6 +1058,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ----------------------------------------------------- General
+          if (sectionVisible('general background system permission'))
           LiteSettingsSection(
             title: 'General',
             footer: const Text(
@@ -1044,6 +1085,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------ Notification
+          if (sectionVisible('notification alert'))
           LiteSettingsSection(
             title: 'Notification',
             children: [
@@ -1080,8 +1122,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ----------------------------------------------- Help & About
+          if (sectionVisible('help about version'))
           LiteSettingsSection(
-            title: 'Help & About',
+            title: 'Help / About',
             footer: const Text(
               'Limit gula honest vabe: Lite e Linux/runtime nai, tai runtime plugin cholbe na. '
               'Shizuku reboot er por abar start korte hoy. File attach/share 5 GB porjonto, '

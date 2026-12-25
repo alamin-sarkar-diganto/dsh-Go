@@ -32,26 +32,35 @@ android {
     }
 
     signingConfigs {
-        // Persistent Lite Agent signing key (CI secret). Every build
-        // MUST use the same key or Android refuses update-installs;
-        // the ephemeral CI debug key changed every run.
+        // Persistent Lite Agent signing key (CI secret, written to
+        // android/key.properties by the workflow). Every build MUST
+        // use the same key or Android refuses update-installs; the
+        // ephemeral CI debug key changed every run. CI fails loudly
+        // instead of silently falling back to debug signing.
         create("liteRelease") {
-            val ksPath = System.getenv("LITE_KEYSTORE_PATH")
-            if (!ksPath.isNullOrBlank()) {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("LITE_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("LITE_KEY_ALIAS") ?: "lite-agent"
-                keyPassword = System.getenv("LITE_KEY_PASSWORD")
+            val propsFile = rootProject.file("key.properties")
+            if (propsFile.exists()) {
+                val props = java.util.Properties()
+                propsFile.inputStream().use { props.load(it) }
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias") ?: "lite-agent"
+                keyPassword = props.getProperty("keyPassword")
+            } else if (System.getenv("CI") == "true") {
+                throw GradleException(
+                    "key.properties missing in CI: persistent signing " +
+                        "keystore was not decoded. Refusing debug signing."
+                )
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = if (System.getenv("LITE_KEYSTORE_PATH").isNullOrBlank()) {
-                signingConfigs.getByName("debug")
-            } else {
+            signingConfig = if (rootProject.file("key.properties").exists()) {
                 signingConfigs.getByName("liteRelease")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
     }

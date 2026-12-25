@@ -58,16 +58,27 @@ jobs:
         run: |
           flutter --version
           flutter pub get
-          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log || true
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/analyze.log; test ${PIPESTATUS[0]} -eq 0
+          flutter test test/lite_linux_env_test.dart test/lite_v16_test.dart 2>&1 | tee /tmp/test.log; test ${PIPESTATUS[0]} -eq 0
 
       - name: Decode persistent signing keystore
         env:
           LITE_KEYSTORE_B64: ${{ secrets.LITE_KEYSTORE_B64 }}
+          LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
+          LITE_KEY_ALIAS: ${{ secrets.LITE_KEY_ALIAS }}
+          LITE_KEY_PASSWORD: ${{ secrets.LITE_KEY_PASSWORD }}
         run: |
           test -n "$LITE_KEYSTORE_B64" || { echo "LITE_KEYSTORE_B64 secret missing"; exit 1; }
-          echo "$LITE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/lite-agent.p12"
-          chmod 600 "$RUNNER_TEMP/lite-agent.p12"
-          echo "LITE_KEYSTORE_PATH=$RUNNER_TEMP/lite-agent.p12" >> "$GITHUB_ENV"
+          echo "$LITE_KEYSTORE_B64" | base64 -d > app/android/lite-agent.p12
+          chmod 600 app/android/lite-agent.p12
+          {
+            echo "storeFile=../lite-agent.p12"
+            echo "storePassword=$LITE_KEYSTORE_PASSWORD"
+            echo "keyAlias=${LITE_KEY_ALIAS:-lite-agent}"
+            echo "keyPassword=$LITE_KEY_PASSWORD"
+          } > app/android/key.properties
+          chmod 600 app/android/key.properties
+          ls -l app/android/lite-agent.p12 app/android/key.properties
 
       - name: Build APK (arm64 release)
         working-directory: app
@@ -79,15 +90,18 @@ jobs:
 
       - name: Rename + verify
         run: |
-          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.6.apk
-          ls -lh LiteAgent-v1.6.apk
-          sha256sum LiteAgent-v1.6.apk
-          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.6.apk | head -5
+          cp app/build/app/outputs/flutter-apk/app-release.apk LiteAgent-v1.6.1.apk
+          ls -lh LiteAgent-v1.6.1.apk
+          sha256sum LiteAgent-v1.6.1.apk
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/aapt" dump badging LiteAgent-v1.6.1.apk | head -5
+          "$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)/apksigner" verify --print-certs LiteAgent-v1.6.1.apk | tee /tmp/certs.log
+          grep -qi "4ea678ffb9c372c2b30d34a67196aefd655a232b6679c036533a8fb05dc1cdc0" /tmp/certs.log || { echo "SIGNING CERT MISMATCH"; exit 1; }
+          echo "Signing cert OK: persistent Lite Agent key"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: LiteAgent-v1.6.apk
-          path: LiteAgent-v1.6.apk
+          name: LiteAgent-v1.6.1.apk
+          path: LiteAgent-v1.6.1.apk
 
       - uses: actions/upload-artifact@v7
         if: always()

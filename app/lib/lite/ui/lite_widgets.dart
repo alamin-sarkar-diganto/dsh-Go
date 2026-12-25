@@ -1,6 +1,12 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../lite_settings.dart';
+import 'liquid_glass.dart';
 
 import '../../ui/theme/theme.dart';
 
@@ -47,7 +53,7 @@ class LiteSettingsIcon extends StatelessWidget {
 /// A group of rows: small faint title above an lg-radius glass card,
 /// optional footnote under it (SettingsSection pattern). Groups sit 24
 /// apart, flush with the 16 page gutter.
-class LiteSettingsSection extends StatelessWidget {
+class LiteSettingsSection extends ConsumerWidget {
   const LiteSettingsSection({super.key, this.title, required this.children, this.footer, this.margin});
 
   final String? title;
@@ -56,8 +62,9 @@ class LiteSettingsSection extends StatelessWidget {
   final EdgeInsetsGeometry? margin;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final glass = LiquidGlassConfig.fromSettings(ref.watch(liteSettingsProvider));
     return Padding(
       padding: margin ?? const EdgeInsets.fromLTRB(16, 0, 16, 24),
       child: Column(
@@ -75,6 +82,25 @@ class LiteSettingsSection extends StatelessWidget {
                 ),
               ),
             ),
+          if (glass.enabled)
+            LiquidGlassCard(
+              config: glass,
+              child: Material(
+                type: MaterialType.transparency,
+                clipBehavior: Clip.antiAlias,
+                shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (index, child) in children.indexed) ...[if (index > 0) const SizedBox(height: 2), child],
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
           GlassSurface(
             tier: GlassTier.card,
             borderRadius: AppShape.radiusLg,
@@ -554,7 +580,7 @@ class LiteSegmentedPill<T> extends StatelessWidget {
 
 /// Secondary page frame: backdrop, top capsule bar (back key + title pill),
 /// scrolling body. Mirrors the chat header's floating capsule chrome.
-class LitePage extends StatelessWidget {
+class LitePage extends ConsumerWidget {
   const LitePage({super.key, required this.title, required this.child, this.actions = const []});
 
   final String title;
@@ -562,12 +588,37 @@ class LitePage extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final topPad = MediaQuery.paddingOf(context).top;
+    final settings = ref.watch(liteSettingsProvider);
+    final themeOption = settings.stringExtra('themeOption', fallback: 'default');
+    final photoPath = settings.stringExtra('liquidGlassPhoto');
+    final photoBlur =
+        settings.doubleExtra('liquidGlassPhotoBlur', fallback: 12).clamp(0, 40);
+    final photoDim =
+        settings.doubleExtra('liquidGlassPhotoDim', fallback: 0.35).clamp(0, 0.85);
+    final showPhoto = themeOption == 'photo' &&
+        photoPath.isNotEmpty &&
+        File(photoPath).existsSync();
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: AppBackdrop(
+      body: Stack(
+        children: [
+          if (showPhoto)
+            Positioned.fill(
+              child: ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(
+                    sigmaX: photoBlur.toDouble(), sigmaY: photoBlur.toDouble()),
+                child: Image.file(File(photoPath), fit: BoxFit.cover),
+              ),
+            ),
+          if (showPhoto)
+            Positioned.fill(
+              child: ColoredBox(
+                  color: Colors.black.withValues(alpha: photoDim.toDouble())),
+            ),
+          AppBackdrop(
         child: Column(
           children: [
             SizedBox(height: topPad + 8),
@@ -603,6 +654,8 @@ class LitePage extends StatelessWidget {
             Expanded(child: child),
           ],
         ),
+          ),
+        ],
       ),
     );
   }
