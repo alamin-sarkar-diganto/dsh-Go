@@ -1480,9 +1480,6 @@ class _TextFieldRow extends StatelessWidget {
               FilledButton(onPressed: onSave, child: const Text('Save')),
             ],
           ),
-              ],
-            ),
-          ),
         ],
       ),
     );
