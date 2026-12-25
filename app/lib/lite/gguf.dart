@@ -393,7 +393,7 @@ class GgufEngine {
                 'Prompt porche ${event.substring(8)} token…');
             return;
           }
-          onToken(event);
+          onToken?.call(event);
         });
       }
       final out = await _native.invokeMethod<String>('generate', {
