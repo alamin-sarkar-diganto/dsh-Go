@@ -47,6 +47,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                             call.argument<String>("rootfs") ?: error("rootfs missing"),
                             call.argument<String>("command") ?: error("command missing"),
                             (call.argument<Int>("timeoutSec") ?: 120).toLong(),
+                            call.argument<String>("cwd") ?: "/root/workspace",
                         )
                         "deleteTree" -> deleteTree(
                             call.argument<String>("path") ?: error("path missing")
@@ -333,7 +334,12 @@ class LinuxEnvHandler(private val activity: Activity) {
         }
     }
 
-    private fun runGuest(rootfs: String, command: String, timeoutSec: Long): Map<String, Any?> {
+    private fun runGuest(
+        rootfs: String,
+        command: String,
+        timeoutSec: Long,
+        cwd: String = "/root/workspace",
+    ): Map<String, Any?> {
         val nativeDir = activity.applicationInfo.nativeLibraryDir
         val proot = File(nativeDir, "libproot.so")
         require(proot.exists()) { "PRoot binary missing (arm64 build required)" }
@@ -355,7 +361,11 @@ class LinuxEnvHandler(private val activity: Activity) {
                 if (stub.exists()) args += listOf("-b", "${stub.absolutePath}:/proc/$name")
             }
         }
-        args += listOf("-w", "/root", "/bin/bash", "-lc", command)
+        // Start in the always-existing workspace; the Dart wrapper
+        // cds to the requested cwd (with fallback) inside the shell,
+        // because proot -w to a missing guest dir fails the run.
+        @Suppress("UNUSED_VARIABLE") val requestedCwd = cwd
+        args += listOf("-w", "/root/workspace", "/bin/bash", "-lc", command)
         val pb = ProcessBuilder(args)
         pb.environment().apply {
             put("PROOT_LOADER", File(nativeDir, "libproot-loader.so").absolutePath)
@@ -370,10 +380,15 @@ class LinuxEnvHandler(private val activity: Activity) {
         pb.redirectErrorStream(true)
         val process = pb.start()
         val output = StringBuilder()
+        @Volatile var truncated = false
         val reader = Thread {
             process.inputStream.bufferedReader().forEachLine {
                 synchronized(output) {
-                    if (output.length < 200_000) output.append(it).append('\n')
+                    if (output.length < 200_000) {
+                        output.append(it).append('\n')
+                    } else {
+                        truncated = true
+                    }
                 }
             }
         }
@@ -386,6 +401,7 @@ class LinuxEnvHandler(private val activity: Activity) {
                 "exitCode" to -1,
                 "output" to synchronized(output) { output.toString() },
                 "timedOut" to true,
+                "truncated" to truncated,
             )
         }
         reader.join(2000)
@@ -393,6 +409,7 @@ class LinuxEnvHandler(private val activity: Activity) {
             "exitCode" to process.exitValue(),
             "output" to synchronized(output) { output.toString() },
             "timedOut" to false,
+            "truncated" to truncated,
         )
     }
 

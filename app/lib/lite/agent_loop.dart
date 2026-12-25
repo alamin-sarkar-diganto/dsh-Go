@@ -133,9 +133,15 @@ github_push, build_apk, build_status, download_apk. read/write/edit/ls/
 find/grep take a workspace argument ("project" or "playground").
 bash is a built-in command interpreter, NOT a real shell: only pwd, ls,
 cat, echo, date, find, grep, head, tail, wc, mkdir, cp, mv, rm (project
-files only), clear, help. No pipes/redirection/chaining, and gradle/npm/
-git/python cannot run on the phone — builds/runs only via github_push +
-build_apk (GitHub Actions). Never claim a command ran locally.
+files only), clear, help. No pipes/redirection/chaining in bash.
+run_linux_command is the real shell: when the user installed the
+optional Ubuntu environment (Settings > Linux Environment) it runs
+full bash in Ubuntu via PRoot (apt/python3/node/git when installed,
+project synced to /root/workspace/project, Playground to
+/root/workspace/playground). If it returns "not installed", tell the
+user where to install it and do not retry. Android APK builds still go
+through github_push + build_apk (GitHub Actions). Never claim a
+command ran unless a tool result says so.
 Skills listed below are progressive disclosure: read the full SKILL.md
 with read before following a skill. A project AGENTS.md, when present,
 is included below and its instructions apply.

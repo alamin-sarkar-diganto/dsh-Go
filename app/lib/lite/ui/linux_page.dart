@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../ui/theme/theme.dart';
 import '../linux_env.dart';
+import 'linux_terminal_page.dart';
 import 'lite_widgets.dart';
 
 /// Settings > Linux Environment (optional). Status, install/resume,
@@ -18,6 +19,8 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
   LinuxStatus? _status;
   bool _working = false;
   String? _testOutput;
+  String? _packBusy;
+  String? _packLog;
 
   @override
   void initState() {
@@ -67,6 +70,28 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
       }
     } catch (e) {
       if (mounted) setState(() => _testOutput = '$e');
+    }
+  }
+
+  Future<void> _installPack(String packId) async {
+    if (_packBusy != null) return;
+    setState(() {
+      _packBusy = packId;
+      _packLog = 'Installing… apt under PRoot slow, koyek minute lagte pare.';
+    });
+    try {
+      final r = await _env.installPack(packId, onLog: (line) {
+        if (mounted) setState(() => _packLog = line);
+      });
+      if (mounted) {
+        setState(() => _packLog =
+            'exit ${r['exitCode']}\n${r['output']}'.trim());
+      }
+    } catch (e) {
+      if (mounted) setState(() => _packLog = '$e');
+    } finally {
+      if (mounted) setState(() => _packBusy = null);
+      await _refresh();
     }
   }
 
@@ -176,6 +201,69 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                 ),
             ],
           ),
+          if (s?.ready ?? false) ...[
+            LiteSettingsSection(
+              title: 'Terminal & agent tool',
+              footer: const Text(
+                'Agent ekhon run_linux_command tool diye Ubuntu te real '
+                'command chalate pare. Project sync hoy '
+                '/root/workspace/project, Playground '
+                '/root/workspace/playground (text file, run er por '
+                'sync back; delete propagate hoy na). Risky command e '
+                'ask mode e age approval chaibe.',
+              ),
+              children: [
+                LiteSettingsTile(
+                  icon: AppIcons.terminal,
+                  tint: 1,
+                  title: 'Open terminal',
+                  subtitle: 'Command runner · history · copy output',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const LiteLinuxTerminalPage(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            LiteSettingsSection(
+              title: 'Package packs',
+              footer: const Text(
+                'One-tap apt install. Honest warning: PRoot e apt slow, '
+                'prothom bar koyek minute + storage lagte pare. '
+                'Progress install log eo thake.',
+              ),
+              children: [
+                for (final pack in LinuxEnv.packagePacks.entries)
+                  LiteSettingsTile(
+                    icon: AppIcons.archive,
+                    tint: 2,
+                    title: pack.value.label,
+                    subtitle: _packBusy == pack.key
+                        ? 'Installing…'
+                        : pack.value.packages,
+                    trailing: _packBusy == pack.key
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : null,
+                    chevron: false,
+                    onTap: _packBusy != null
+                        ? null
+                        : () => _installPack(pack.key),
+                  ),
+                if (_packLog case final log?)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                    child: SelectableText(
+                      log,
+                      style: AppType.monoSmall(
+                          color: Theme.of(context).colorScheme.onSurface),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           if ((s?.log.isNotEmpty ?? false))
             LiteSettingsSection(
               title: 'Install log',

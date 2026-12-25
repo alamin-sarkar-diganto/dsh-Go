@@ -463,7 +463,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 icon: AppIcons.archive,
                 tint: 6,
                 title: 'Agent tools (zip shoho)',
-                subtitle: 'zip_list · zip_extract · zip_export · read/write/edit · grep/find · web_search · github_push · build_apk · phone_control',
+                subtitle: 'zip_list · zip_extract · zip_export · read/write/edit · grep/find · web_search · github_push · build_apk · phone_control · run_linux_command',
                 onTap: () => showDialog<void>(
                   context: context,
                   builder: (ctx) => AlertDialog(
@@ -477,6 +477,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                         'Playground: playground_list/read/write/edit/search\n'
                         'Plugin: plugin_list, plugin_install\n'
                         'Phone: phone_control (Basic Accessibility / ADB-Shizuku)\n'
+                        'Linux: run_linux_command (Ubuntu install thakle real shell, risky command e approval)\n'
                         'Other: bash (built-in + Actions), undo_last_change\n\n'
                         'Chat e zip attach kore bolo: zip_list diye dekho, zip_extract kore extract koro.',
                       ),
@@ -508,12 +509,21 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 icon: AppIcons.terminal,
                 tint: 1,
                 title: 'Ubuntu 24.04 (optional)',
-                subtitle: 'Install / status / storage — ~1.2 GB+ lagbe',
+                subtitle: 'Install / terminal / package packs — ~1.2 GB+ lagbe',
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const LiteLinuxPage(),
                   ),
                 ),
+              ),
+              boolTile(
+                AppIcons.terminal,
+                1,
+                'Safe Linux commands auto',
+                'Read-only command (ls/cat/grep…) approval chara cholbe; '
+                    'risky/write command e ask mode e approval chaibe',
+                'linuxSafeAuto',
+                fallback: true,
               ),
             ],
           ),

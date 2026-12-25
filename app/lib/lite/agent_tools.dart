@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'capabilities.dart';
 import 'gemini_client.dart';
 import 'github_client.dart';
+import 'linux_env.dart';
 import 'lite_settings.dart';
 import 'playground_store.dart';
 import 'project_store.dart';
@@ -450,6 +451,30 @@ class AgentTools {
         [],
       ),
       tool(
+        'run_linux_command',
+        'Run a real shell command in the optional Ubuntu 24.04 Linux '
+            'environment (PRoot, no root) when the user installed it in '
+            'Settings > Linux Environment. Full bash: pipes, chaining, '
+            'apt, python3/node/git when installed (package packs in '
+            'Settings). Shared workspace: guest /root/workspace; the '
+            'current Project syncs to /root/workspace/project and the '
+            'Playground to /root/workspace/playground (text files, '
+            'synced back after the run; deletions are not propagated). '
+            'Default cwd is that synced folder. Output is capped; exit '
+            'code and timeout state are returned. Risky/write commands '
+            'ask the user first in ask mode; safe read-only commands '
+            'may run directly when enabled in Settings. If Linux is '
+            'not installed the tool returns an error telling the user '
+            'where to install it — do not retry.',
+        {
+          'command': str('Bash command to run in Ubuntu'),
+          'timeout': integer('Timeout seconds (default 120, max 1800)'),
+          'cwd': str('Guest working directory, e.g. '
+              '/root/workspace/project (default: synced workspace)'),
+        },
+        ['command'],
+      ),
+      tool(
         'undo_last_change',
         'Undo the last write/edit the agent made (restores previous content).',
         {},
@@ -536,6 +561,8 @@ class AgentTools {
         case 'zip_extract':
           if (!await _approved(call)) return _declined(call.name);
           return await _zipExtract(call.args);
+        case 'run_linux_command':
+          return await _runLinux(call);
         case 'undo_last_change':
           return await _undoLast();
         default:
@@ -544,6 +571,161 @@ class AgentTools {
     } catch (e) {
       return {'ok': false, 'error': _truncate(e.toString(), _maxErrorChars)};
     }
+  }
+
+  // ---------------------------------------------------------- Linux tool
+
+  static const _syncSkipDirs = {'.git', 'node_modules', 'build', '.dart_tool'};
+  static const _syncBinaryExts = {
+    'apk', 'aab', 'zip', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico',
+    'so', 'dex', 'jar', 'class', 'pdf', 'mp3', 'mp4', 'ttf', 'otf',
+    'woff', 'woff2', 'bin', 'exe', 'dylib', 'a',
+  };
+
+  bool _syncable(String path, int size) {
+    if (size > 2 * 1024 * 1024) return false;
+    final parts = path.split('/');
+    if (parts.any(_syncSkipDirs.contains)) return false;
+    final ext = parts.last.contains('.')
+        ? parts.last.split('.').last.toLowerCase()
+        : '';
+    return !_syncBinaryExts.contains(ext);
+  }
+
+  /// Syncs the current workspace (text files) into the Linux shared
+  /// workspace so guest commands see the same files. Returns the
+  /// guest folder + a sync-back closure. Deletions are deliberately
+  /// not propagated either way (a guest `rm` must not silently wipe
+  /// the project, and vice versa).
+  Future<({String guestDir, Future<int> Function() syncBack})>
+      _syncWorkspaceToLinux(LinuxEnv env) async {
+    final workspace = await env.workspaceDir();
+    final playgroundMode = context.mode == 'playground';
+    final folder = playgroundMode ? 'playground' : 'project';
+    final hostDir = Directory('${workspace.path}/$folder');
+    await hostDir.create(recursive: true);
+    var count = 0;
+
+    Future<void> put(String rel, String content) async {
+      final f = File('${hostDir.path}/$rel');
+      await f.parent.create(recursive: true);
+      await f.writeAsString(content, flush: true);
+      count++;
+    }
+
+    if (playgroundMode) {
+      if (context.playgroundTreeUri.isNotEmpty) {
+        for (final e in await context.playground
+            .listFiles(context.playgroundTreeUri)) {
+          if (count >= 500) break;
+          if (e.isDirectory || !_syncable(e.path, e.sizeBytes)) continue;
+          try {
+            await put(e.path,
+                await context.playground.readFile(context.playgroundTreeUri, e.path));
+          } catch (_) {}
+        }
+      }
+    } else {
+      for (final f in await context.store.listFiles(context.project.id)) {
+        if (count >= 500) break;
+        if (!_syncable(f.path, f.sizeBytes)) continue;
+        try {
+          await put(f.path,
+              await context.store.readFile(context.project.id, f.path));
+        } catch (_) {}
+      }
+    }
+
+    Future<int> syncBack() async {
+      var written = 0;
+      if (!await hostDir.exists()) return 0;
+      await for (final entity
+          in hostDir.list(recursive: true, followLinks: false)) {
+        if (written >= 500 || entity is! File) continue;
+        final rel = entity.path
+            .substring(hostDir.path.length + 1)
+            .replaceAll(r'\', '/');
+        final size = await entity.length();
+        if (!_syncable(rel, size)) continue;
+        String content;
+        try {
+          content = await entity.readAsString();
+        } catch (_) {
+          continue; // binary that slipped through: leave it in Linux
+        }
+        try {
+          if (playgroundMode) {
+            if (context.playgroundTreeUri.isEmpty) break;
+            String? before;
+            try {
+              before = await context.playground
+                  .readFile(context.playgroundTreeUri, rel);
+            } catch (_) {}
+            if (before != content) {
+              await context.playground
+                  .writeFile(context.playgroundTreeUri, rel, content);
+              written++;
+            }
+          } else {
+            String? before;
+            try {
+              before =
+                  await context.store.readFile(context.project.id, rel);
+            } catch (_) {}
+            if (before != content) {
+              await context.store
+                  .writeFile(context.project.id, rel, content);
+              written++;
+            }
+          }
+        } catch (_) {}
+      }
+      return written;
+    }
+
+    return (guestDir: '/root/workspace/$folder', syncBack: syncBack);
+  }
+
+  Future<Map<String, dynamic>> _runLinux(GeminiFunctionCall call) async {
+    final command = _arg(call.args, 'command');
+    final env = LinuxEnv();
+    final status = await env.status();
+    if (!status.ready) {
+      return {
+        'ok': false,
+        'error': 'Linux environment is not installed/ready '
+            '(stage: ${status.stage.name}). Tell the user to install '
+            'Ubuntu in Settings > Linux Environment first. Do not retry.',
+      };
+    }
+    final safeAuto =
+        context.settings.boolExtra('linuxSafeAuto', fallback: true);
+    final safe = LinuxEnv.isSafeReadOnly(command);
+    if ((!safe || !safeAuto) && !await _approved(call)) {
+      return _declined(call.name);
+    }
+    final timeout = (call.args['timeout'] as num?)?.toInt() ?? 120;
+    final synced = await _syncWorkspaceToLinux(env);
+    final cwdArg = call.args['cwd'] as String?;
+    final cwd = (cwdArg != null && cwdArg.startsWith('/'))
+        ? cwdArg
+        : synced.guestDir;
+    context.onProgress?.call('Linux: $command');
+    final result = await env.runCommand(command,
+        timeoutSec: timeout.clamp(1, 1800), cwd: cwd);
+    final syncedBack = await synced.syncBack();
+    final exitCode = (result['exitCode'] as num?)?.toInt() ?? -1;
+    return {
+      'ok': exitCode == 0,
+      'exit_code': exitCode,
+      'output': result['output'],
+      'cwd': cwd,
+      'timed_out': result['timedOut'] == true,
+      'truncated': result['truncated'] == true,
+      'synced_back_files': syncedBack,
+      if (exitCode != 0)
+        'error': 'Command exited with code $exitCode. Read output and fix.',
+    };
   }
 
   Future<bool> _approved(GeminiFunctionCall call) async {
@@ -1906,11 +2088,11 @@ class AgentTools {
         );
       default:
         throw _BashError(
-          '$name: not available. Lite Agent has no local shell or '
-          'runtime on the phone, so commands like gradle, npm, git, '
-          'python or flutter cannot run here. For builds/runs use '
-          'github_push + build_apk (GitHub Actions). Type "help" for '
-          'the built-in commands.',
+          '$name: not available in the built-in bash. Use '
+          'run_linux_command for a real Ubuntu shell (when Linux is '
+          'installed in Settings), or github_push + build_apk '
+          '(GitHub Actions) for APK builds. Type "help" for the '
+          'built-in commands.',
         );
     }
   }

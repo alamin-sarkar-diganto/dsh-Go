@@ -396,17 +396,130 @@ class LinuxEnv {
     }
   }
 
-  /// Runs one command in the guest. Phase 2 will expose this as an
-  /// agent tool; Phase 1 uses it for the smoke test + status screen.
+  /// Host dir bound to guest /root/workspace.
+  Future<Directory> workspaceDir() async {
+    final dir = Directory('${(await _base()).path}/workspace');
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  static const maxOutputChars = 60000;
+
+  /// Runs one command in the guest via PRoot. [cwd] is a guest path
+  /// (default /root/workspace); a missing cwd falls back there in the
+  /// shell wrapper instead of failing the whole run.
   Future<Map<String, dynamic>> runCommand(String command,
-      {int timeoutSec = 120}) async {
+      {int timeoutSec = 120, String cwd = '/root/workspace'}) async {
     final rootfs = await rootfsDir();
+    final safeCwd = cwd.startsWith('/') && !cwd.contains('..')
+        ? cwd
+        : '/root/workspace';
+    final quoted = "'${safeCwd.replaceAll("'", "'\\''")}'";
     final raw = await _channel.invokeMapMethod<String, dynamic>('run', {
       'rootfs': rootfs.path,
-      'command': command,
-      'timeoutSec': timeoutSec,
+      'command':
+          'cd $quoted 2>/dev/null || cd /root/workspace; $command',
+      'timeoutSec': timeoutSec.clamp(1, 1800),
+      'cwd': safeCwd,
     });
-    return raw ?? {'exitCode': -1, 'output': 'No result from native side'};
+    final result = raw ?? {'exitCode': -1, 'output': 'No result from native side'};
+    var output = '${result['output'] ?? ''}';
+    var truncated = result['truncated'] == true;
+    if (output.length > maxOutputChars) {
+      output = '${output.substring(0, maxOutputChars)}\n...(truncated)';
+      truncated = true;
+    }
+    return {...result, 'output': output, 'truncated': truncated, 'cwd': safeCwd};
+  }
+
+  /// Read-only commands that may run without asking (when the user
+  /// leaves "safe Linux commands auto" on). Anything with shell
+  /// chaining, redirection, substitution or a write verb is risky
+  /// and always asks in ask mode. This is a UX gate, not a sandbox:
+  /// PRoot guest code runs as the app uid either way.
+  static bool isSafeReadOnly(String command) {
+    final c = command.trim();
+    if (c.isEmpty) return false;
+    if (RegExp(r'[;|&><`$\\]|\n').hasMatch(c)) return false;
+    final first = c.split(RegExp(r'\s+')).first.split('/').last;
+    const safe = {
+      'ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'whoami', 'uname',
+      'date', 'echo', 'which', 'type', 'df', 'du', 'free', 'env',
+      'printenv', 'id', 'hostname', 'grep', 'find', 'file', 'stat',
+      'python3', 'node', 'git',
+    };
+    if (!safe.contains(first)) return false;
+    // Interpreters/VCS are only safe for version/help/status forms.
+    if (first == 'python3' || first == 'node') {
+      return RegExp(r'^(python3|node)\s+(--version|-V|--help|-h)$')
+          .hasMatch(c);
+    }
+    if (first == 'git') {
+      return RegExp(r'^git\s+(status|log|diff|branch|show|remote)(\s|$)')
+          .hasMatch(c) &&
+          !c.contains('--output');
+    }
+    if (first == 'find') {
+      return !RegExp(r'-(delete|exec|execdir|fprint|fprintf|fls)\b')
+          .hasMatch(c);
+    }
+    if (first == 'grep') return !c.contains('--file=');
+    return true;
+  }
+
+  /// One-tap apt package packs. Installs run in the guest with
+  /// DEBIAN_FRONTEND=noninteractive; progress lands in install.log.
+  static const packagePacks = <String, ({String label, String packages, String check})>{
+    'python': (
+      label: 'Python',
+      packages: 'python3 python3-pip python3-venv',
+      check: 'python3 --version',
+    ),
+    'node': (
+      label: 'Node.js',
+      packages: 'nodejs npm',
+      check: 'node --version',
+    ),
+    'git': (
+      label: 'Git',
+      packages: 'git ca-certificates',
+      check: 'git --version',
+    ),
+    'build': (
+      label: 'Build tools',
+      packages: 'build-essential pkg-config',
+      check: 'gcc --version | head -1',
+    ),
+  };
+
+  Future<Map<String, dynamic>> installPack(String packId,
+      {void Function(String line)? onLog}) async {
+    final pack = packagePacks[packId];
+    if (pack == null) {
+      return {'exitCode': -1, 'output': 'Unknown package pack: $packId'};
+    }
+    final base = await _base();
+    Future<void> note(String line) async {
+      await _log(base, '[pack:$packId] $line');
+      onLog?.call(line);
+    }
+
+    await _channel.invokeMethod('setForeground', {'on': true});
+    try {
+      await note('Installing ${pack.label} (${pack.packages}) — '
+          'apt under PRoot is slow, koyek minute lagte pare…');
+      final script = 'export DEBIAN_FRONTEND=noninteractive; '
+          'apt-get update && '
+          'apt-get install -y --no-install-recommends ${pack.packages} && '
+          '${pack.check}';
+      final result = await runCommand(script, timeoutSec: 1800);
+      await note(result['exitCode'] == 0
+          ? '${pack.label} ready: ${'${result['output']}'.trim().split('\n').last}'
+          : '${pack.label} install failed (exit ${result['exitCode']})');
+      return result;
+    } finally {
+      await _channel.invokeMethod('setForeground', {'on': false});
+    }
   }
 
   Future<void> deleteAll() async {

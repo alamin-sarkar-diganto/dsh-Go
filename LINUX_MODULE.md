@@ -1,4 +1,4 @@
-# Lite Agent — Optional Linux Module (Phase 1)
+# Lite Agent — Optional Linux Module
 
 Settings > Linux Environment: optional Ubuntu 24.04.5 LTS base (arm64)
 rootfs running under PRoot. No root needed. The Gemini chat, projects
@@ -15,6 +15,23 @@ and Playground work fully without installing it.
   long installs alive. Storage UI shows free/used, Delete / Reset
   removes the whole `linux/` tree.
 - Guest workspace: `/root/workspace` (app-private `linux/workspace`).
+
+## Phase 2 (v1.5)
+- Agent tool `run_linux_command`: real bash in Ubuntu via PRoot,
+  output capped (60k chars), exit code + timeout returned.
+  Project syncs to `/root/workspace/project`, Playground to
+  `/root/workspace/playground` (text files <=2 MB, max 500, synced
+  back after the run; deletions are not propagated either way).
+- Permission: risky/write commands ask first in ask mode; safe
+  read-only commands (ls/cat/grep/… without chaining/redirection)
+  run directly only when Settings > Linux "Safe Linux commands
+  auto" is on. Full-auto mode skips prompts, as with push/build.
+- Terminal screen (Settings > Linux Environment > Open terminal):
+  one command at a time (no PTY), persistent history, `cd`
+  tracking, copy output, exit codes.
+- Package packs one-tap apt: Python, Node.js, Git, Build tools.
+  Progress + result land in the install log; apt under PRoot is
+  slow (minutes on mid phones) and grows storage.
 
 ## Honest limits
 - First install: ~30 MB download, ~1.2 GB+ storage after apt growth.

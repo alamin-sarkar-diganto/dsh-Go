@@ -1340,6 +1340,7 @@ class _ApprovalCard extends StatelessWidget {
   String get _title => switch (toolName) {
     'github_push' => 'Allow pushing to GitHub?',
     'build_apk' => 'Allow starting the APK build?',
+    'run_linux_command' => 'Allow this Linux command?',
     _ => 'Allow $toolName?',
   };
 
