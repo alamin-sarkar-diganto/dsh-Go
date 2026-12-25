@@ -101,8 +101,9 @@ jobs:
           MAPPING=$(find app/build -path "*mapping/release/mapping.txt" | head -1)
           echo "R8 mapping: $MAPPING"
           test -n "$MAPPING" || { echo "R8 MAPPING MISSING"; exit 1; }
-          grep -q "com.diganto.liteagent.LlamaNative -> com.diganto.liteagent.LlamaNative:" "$MAPPING" || { echo "R8 RENAMED LlamaNative - JNI callback bhangbe"; exit 1; }
-          grep -q "void onToken(java.lang.String) -> onToken" "$MAPPING" || { echo "R8 RENAMED onToken - GGUF generate fail hobe"; exit 1; }
+          grep -E "LlamaNative|onToken" "$MAPPING" | head -20 | tee /tmp/mapping-check.log
+          grep -qE "^com\.diganto\.liteagent\.LlamaNative -> com\.diganto\.liteagent\.LlamaNative:" "$MAPPING" || { echo "R8 RENAMED LlamaNative - JNI callback bhangbe"; exit 1; }
+          grep -qE "void onToken\(java\.lang\.String\) -> onToken$" "$MAPPING" || { echo "R8 RENAMED onToken - GGUF generate fail hobe"; exit 1; }
           echo "R8 keep OK: LlamaNative.onToken name thik ache"
           unzip -l LiteAgent-v1.8.6.apk | grep -E "lib/arm64-v8a/liblite_llama.so" || { echo "NATIVE LLAMA LIB MISSING"; exit 1; }
           mkdir -p /tmp/apkcheck && cd /tmp/apkcheck && unzip -o -q "$GITHUB_WORKSPACE/LiteAgent-v1.8.6.apk" "lib/arm64-v8a/liblite_llama.so"
@@ -125,3 +126,4 @@ jobs:
             /tmp/build.log
             /tmp/test.log
             /tmp/certs.log
+            /tmp/mapping-check.log
