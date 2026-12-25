@@ -270,7 +270,7 @@ class PluginStore {
               runtime.contains('node')) {
             compatible = false;
             note =
-                'Needs a Node/runtime host; Lite has no runtime. Installed as reference only.';
+                'Needs a Node/runtime host. Installed as reference only; use Plugin Market skill/MCP instead.';
           }
         }
       } catch (_) {

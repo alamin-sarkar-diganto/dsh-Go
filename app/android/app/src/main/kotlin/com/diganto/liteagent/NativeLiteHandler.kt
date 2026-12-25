@@ -156,12 +156,26 @@ class NativeLiteHandler(private val activity: Activity) {
 
     // ------------------------------------------------------------ phone status
 
-    private fun phoneStatus(): Map<String, Any?> = mapOf(
-        "shizukuRunning" to ShizukuBridge.isRunning(),
-        "shizukuPermission" to ShizukuBridge.hasPermission(),
-        "shizukuUid" to ShizukuBridge.uid(),
-        "accessibilityEnabled" to accessibilityEnabled()
-    )
+    private fun phoneStatus(): Map<String, Any?> {
+        fun globalInt(name: String): Int = try {
+            Settings.Global.getInt(activity.contentResolver, name, 0)
+        } catch (e: Exception) { 0 }
+        val shizukuInstalled = try {
+            activity.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0); true
+        } catch (e: Exception) { false }
+        return mapOf(
+            "shizukuInstalled" to shizukuInstalled,
+            "shizukuRunning" to ShizukuBridge.isRunning(),
+            "shizukuPermission" to ShizukuBridge.hasPermission(),
+            "shizukuUid" to ShizukuBridge.uid(),
+            "accessibilityEnabled" to accessibilityEnabled(),
+            // Wireless debugging pairing audit fields.
+            "developerOptions" to (globalInt(
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED) == 1),
+            "adbEnabled" to (globalInt(Settings.Global.ADB_ENABLED) == 1),
+            "wirelessDebugging" to (globalInt("adb_wifi_enabled") == 1)
+        )
+    }
 
     private fun accessibilityEnabled(): Boolean {
         if (LiteAccessibilityService.instance != null) return true

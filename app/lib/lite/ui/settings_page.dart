@@ -61,6 +61,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
   double? _chatSizeDraft;
   String _settingsQuery = '';
   String _tab = 'provider';
+  final List<String> _permLog = [];
 
   @override
   void initState() {
@@ -162,7 +163,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                     shrinkWrap: true,
                     children: [
                       const Text(
-                        'Market plugin gula DSH runtime host e chole, Lite e runtime nai — '
+                        'Market plugin gula DSH runtime host e chole — '
                         'tai egula ekhane cholbe na. Prompt/skill plugin GitHub theke install koro.',
                       ),
                       const SizedBox(height: 12),
@@ -199,11 +200,20 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     }
   }
 
+  void _logPerm(String line) {
+    if (mounted) {
+      setState(() => _permLog.insert(
+          0, '${DateTime.now().toIso8601String().substring(11, 19)} $line'));
+    }
+  }
+
   Future<void> _openNativeSettings(String which, String label) async {
     try {
       final ok = await NativeLite.openSettings(which);
+      _logPerm('$label open: ${ok ? 'ok' : 'FAILED'}');
       if (!ok) _snack('$label khula gelo na. Android Settings theke manually kholo.');
     } catch (e) {
+      _logPerm('$label open error: $e');
       _snack('$label khula gelo na: $e');
     }
     await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -214,8 +224,11 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     setState(() => _phoneBusy = true);
     try {
       final ok = await NativeLite.requestShizukuPermission();
+      _logPerm('Shizuku permission: ${ok ? 'granted' : 'denied/not running'} '
+          'status=$_phoneStatus');
       _snack(ok ? 'Shizuku permission granted.' : 'Shizuku permission paoa jay nai. Shizuku app chalu ache kina dekho.');
     } catch (e) {
+      _logPerm('Shizuku permission error: $e');
       _snack('Shizuku permission failed: $e');
     } finally {
       if (mounted) setState(() => _phoneBusy = false);
@@ -397,6 +410,8 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
       ('market', 'Plugin Market', 'Plugin Market', AppIcons.pluginInventory),
       ('linux', 'Linux', 'Linux', AppIcons.terminal),
       ('package', 'Package', 'Package', AppIcons.archive),
+      ('appearance', 'Appearance', 'Appearance', AppIcons.theme),
+      ('pet', 'Pet', 'Pet', AppIcons.pet),
       ('more', 'Aro', 'More', AppIcons.settings),
     ];
     return LitePage(
@@ -512,8 +527,8 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           LiteSettingsSection(
             title: lang.t('Agentic Tool capability', 'Agentic Tool capability'),
             footer: const Text(
-              'Web Search / Website app thekei internet use kore, agent sandbox e internet na thakleo. '
-              'Plugin = prompt/skill pack; runtime code plugin Lite e cholbe na.',
+              'Web Search / Website app thekei internet use kore. '
+              'Plugin Market theke skill pack ar MCP server install koro.',
             ),
             children: [
               boolTile(AppIcons.webSearch, 0, 'Web Search', 'Agent internet search korte parbe', 'capWebSearch', fallback: true),
@@ -621,9 +636,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
 
 
           // ---------------------------------------------------------- AI
-          if (_tab == 'provider')
+          if (_tab == 'engine')
           LiteSettingsSection(
-            title: 'AI Model',
+            title: lang.t('Model save (Agent Engine)', 'Model (saved in Agent Engine)'),
             footer: const Text(
               'Your own Google AI Studio key. Stored in Android secure storage on this phone only.',
             ),
@@ -785,6 +800,111 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
             ],
           ),
 
+          // --------------------------------------- ADB setup guide
+          if (_tab == 'agentic')
+          LiteSettingsSection(
+            title: lang.t('Phone control ADB setup (step by step)',
+                'Phone control ADB setup (step by step)'),
+            footer: Text(lang.t(
+              'Reboot er por Shizuku abar start korte hoy (root chara). '
+                  'Pairing code protibar notun ashe, purano code kaj korbe na. '
+                  'Wi-Fi ek-i network e thakte hobe pairing er somoy.',
+              'After reboot Shizuku must be started again (no root). '
+                  'Pairing codes are one-time. Same Wi-Fi during pairing.',
+            )),
+            children: [
+              LiteInfoRow(
+                  label: lang.t('Developer options', 'Developer options'),
+                  value: _phoneStatus['developerOptions'] == true
+                      ? lang.t('On ache', 'On')
+                      : lang.t('Off — step 1 koro', 'Off — do step 1')),
+              LiteInfoRow(
+                  label: lang.t('Wireless debugging', 'Wireless debugging'),
+                  value: _phoneStatus['wirelessDebugging'] == true
+                      ? lang.t('On ache', 'On')
+                      : lang.t('Off — step 2 koro', 'Off — do step 2')),
+              LiteInfoRow(
+                  label: 'Shizuku',
+                  value: _phoneStatus['shizukuInstalled'] != true
+                      ? lang.t('Install nai', 'Not installed')
+                      : _phoneStatus['shizukuRunning'] == true
+                          ? (_phoneStatus['shizukuPermission'] == true
+                              ? lang.t('Chalu + permission ache',
+                                  'Running + permission granted')
+                              : lang.t('Chalu, permission nai — step 5',
+                                  'Running, no permission — step 5'))
+                          : lang.t('Install ache, chalu nai — step 3-4',
+                              'Installed, not running — steps 3-4')),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: SelectableText(
+                  lang.t(
+                    '1. Developer options on koro: Settings > About phone > '
+                        'Build number e 7 bar tap. Tarpor niche button diye '
+                        'Developer options kholo.\n'
+                        '2. Developer options er vitore Wireless debugging ON koro '
+                        '(USB debugging o ON rakho).\n'
+                        '3. Shizuku app kholo > "Start via Wireless debugging" '
+                        'select koro.\n'
+                        '4. Wireless debugging > "Pair device with pairing code" '
+                        '— 6 digit code ta Shizuku notification e bosao. '
+                        'Pair hole Shizuku te Start chap dao.\n'
+                        '5. Ekhane eshe "Request Shizuku permission" chap dao, '
+                        'Allow koro.\n'
+                        '6. Phone control ON kore mode ADB / Shizuku select koro. '
+                        'Status upore green hole setup sesh.',
+                    '1. Enable Developer options: Settings > About phone > '
+                        'tap Build number 7 times, then open it below.\n'
+                        '2. Turn on Wireless debugging (and USB debugging).\n'
+                        '3. Open Shizuku > Start via Wireless debugging.\n'
+                        '4. Wireless debugging > Pair device with pairing '
+                        'code — enter the 6-digit code in the Shizuku '
+                        'notification, then tap Start in Shizuku.\n'
+                        '5. Come back and tap Request Shizuku permission, Allow.\n'
+                        '6. Turn Phone control on, mode ADB / Shizuku.',
+                  ),
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(height: 1.6),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Wrap(spacing: 8, runSpacing: 8, children: [
+                  FilledButton(
+                    onPressed: () =>
+                        _openNativeSettings('developer', 'Developer options'),
+                    child: Text(lang.t(
+                        'Developer options kholo', 'Open Developer options')),
+                  ),
+                  FilledButton(
+                    onPressed: () => _openNativeSettings(
+                        'wirelessDebugging', 'Wireless debugging'),
+                    child: Text(lang.t(
+                        'Wireless debugging kholo', 'Open Wireless debugging')),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _openNativeSettings('shizuku', 'Shizuku'),
+                    child: Text(lang.t('Shizuku kholo', 'Open Shizuku')),
+                  ),
+                  OutlinedButton(
+                    onPressed: _loadPhoneStatus,
+                    child: Text(lang.t('Status refresh', 'Refresh status')),
+                  ),
+                ]),
+              ),
+              if (_permLog.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: SelectableText(
+                    '${lang.t('Error log', 'Error log')}:\n${_permLog.take(8).join('\n')}',
+                    style: AppType.monoSmall(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+            ],
+          ),
+
           // -------------------------------------------------- Permission
           if (_tab == 'agentic')
           LiteSettingsSection(
@@ -897,7 +1017,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // --------------------------------------------- Personalization
-          if (_tab == 'more')
+          if (_tab == 'behavior')
           LiteSettingsSection(
             title: 'Personalization',
             children: [
@@ -923,9 +1043,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // -------------------------------------------------- Appearance
-          if (_tab == 'more')
+          if (_tab == 'appearance')
           LiteSettingsSection(
-            title: 'Appearance / Pet',
+            title: 'Appearance',
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -1017,7 +1137,6 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 'collapseSteps',
                 fallback: true,
               ),
-              boolTile(AppIcons.pet, 1, 'Pets', 'Composer er upore pet dekhabe', 'pets', fallback: true),
               LiteSettingsTile(
                 icon: Icons.blur_on,
                 tint: 3,
@@ -1029,6 +1148,15 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   ),
                 ),
               ),
+            ],
+          ),
+
+          // ------------------------------------------------------- Pet
+          if (_tab == 'pet')
+          LiteSettingsSection(
+            title: 'Pet',
+            children: [
+              boolTile(AppIcons.pet, 1, 'Pets', 'Composer er upore pet dekhabe', 'pets', fallback: true),
               LiteSettingsTile(
                 icon: AppIcons.pet,
                 tint: 1,
@@ -1044,7 +1172,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------------- Performance
-          if (_tab == 'more')
+          if (_tab == 'appearance')
           LiteSettingsSection(
             title: 'Performance',
             footer: const Text('Refresh rate display jeta support kore setai dekhabe. Beshi Hz = smooth, battery beshi khabe.'),
@@ -1089,7 +1217,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
 
           // ------------------------------------------- Interface effects
-          if (_tab == 'more')
+          if (_tab == 'appearance')
           LiteSettingsSection(
             title: 'Interface effects',
             children: [
@@ -1107,11 +1235,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ----------------------------------------------------- General
           if (_tab == 'more')
           LiteSettingsSection(
-            title: 'General',
-            footer: const Text(
-              'Performance note: boro project / lomba chat e token beshi lagbe. '
-              'Background running on thakle battery beshi khabe.',
-            ),
+            title: lang.t('General / Notification', 'General / Notification'),
             children: [
               LiteSettingsSwitchTile(
                 icon: AppIcons.keepAlive,
@@ -1134,7 +1258,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ------------------------------------------------ Notification
           if (_tab == 'more')
           LiteSettingsSection(
-            title: 'Notification',
+            title: lang.t('Notification', 'Notification'),
             children: [
               boolTile(
                 AppIcons.notifications,
@@ -1172,29 +1296,45 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           if (_tab == 'more')
           LiteSettingsSection(
             title: 'Help / About',
-            footer: const Text(
-              'Limit gula honest vabe: Lite e Linux/runtime nai, tai runtime plugin cholbe na. '
-              'Shizuku reboot er por abar start korte hoy. File attach/share 5 GB porjonto, '
-              'kintu Gemini te chobi pathanor cap alada (boro chobi inline jabe na). '
-              'Plugin market er plugin runtime-based, Lite e reference hisebe thakbe.',
-            ),
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
               const LiteInfoRow(label: 'Version', value: '1.7.0'),
+              LiteInfoRow(
+                  label: lang.t('Developer', 'Developer'),
+                  value: 'Alamin Sarkar Diganto'),
+              LiteInfoRow(
+                  label: lang.t('Runtime', 'Runtime'),
+                  value: lang.t(
+                      'Ubuntu (PRoot) + Pi / OpenCode / GGUF',
+                      'Ubuntu (PRoot) + Pi / OpenCode / GGUF')),
+              LiteInfoRow(
+                  label: lang.t('Max file', 'Max file'),
+                  value: lang.t('5 GB attach / share', '5 GB attach / share')),
               const LiteInfoRow(label: 'License', value: 'AGPL-3.0'),
-              const LiteInfoRow(label: 'Runtime', value: 'None (Gemini direct API)'),
-              const LiteInfoRow(label: 'Max file', value: '5 GB attach / share'),
               LiteSettingsTile(
                 icon: AppIcons.openExternal,
                 tint: 5,
-                title: 'Based on DSH Go',
-                subtitle: 'UI from the open-source DSH Go app',
+                title: 'Portfolio',
+                subtitle: 'alamin-sarkar-diganto.is-a.dev',
                 onTap: () => launchUrl(
-                  Uri.parse('https://github.com/ccch1mneyyy/dsh-Go'),
+                  Uri.parse('https://alamin-sarkar-diganto.is-a.dev/'),
+                  mode: LaunchMode.externalApplication,
+                ),
+              ),
+              LiteSettingsTile(
+                icon: AppIcons.openExternal,
+                tint: 6,
+                title: 'GitHub',
+                subtitle: 'github.com/alamin-sarkar-diganto',
+                onTap: () => launchUrl(
+                  Uri.parse('https://github.com/alamin-sarkar-diganto'),
                   mode: LaunchMode.externalApplication,
                 ),
               ),
             ],
+          ),
+              ],
+            ),
           ),
         ],
       ),

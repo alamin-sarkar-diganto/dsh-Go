@@ -322,7 +322,7 @@ Code rules:
         final modelName = settings.stringExtra('ggufModel');
         if (modelName.isEmpty) {
           throw ProviderException(
-              'No GGUF model selected. Settings > Providers & Engine > GGUF.');
+              'No GGUF model selected. Settings > Agent Engine > GGUF, ba chat panel GGUF chip.');
         }
         controller.add(AgentProgressEvent('Loading GGUF model $modelName…'));
         await GgufEngine().load(modelName);

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
 import '../linux_env.dart';
+import '../lite_settings.dart';
 import '../plugin_catalog.dart';
 import 'i18n.dart';
 import 'lite_widgets.dart';

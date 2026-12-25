@@ -300,7 +300,7 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
                   tint: 1,
                   title: 'OpenCode v${OpenCodeEngine.version}',
                   subtitle: _opencodeInstalled
-                      ? 'Installed — enable it in Settings > Providers & Engine. OpenCode is an AI coding agent that works inside Ubuntu on the same project.'
+                      ? 'Installed — enable it in Settings > Agent Engine. OpenCode is an AI coding agent that works inside Ubuntu on the same project.'
                       : 'AI coding agent inside Ubuntu, same project/workspace. Optional engine · 127.6 MB download · SHA-256 verified',
                   trailing: _opencodeBusy
                       ? const SizedBox.square(
@@ -431,6 +431,13 @@ class _LiteLinuxPageState extends State<LiteLinuxPage> {
             children: const [],
           ),
         ],
+      );
+    if (widget.embedded) return body;
+    return LitePage(
+      title: 'Linux Environment',
+      child: ListView(
+        padding: const EdgeInsets.only(top: 4, bottom: 24),
+        children: [body],
       ),
     );
   }
