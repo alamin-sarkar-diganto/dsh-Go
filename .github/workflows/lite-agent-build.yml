@@ -83,6 +83,7 @@ jobs:
       - name: Build APK (arm64 release)
         working-directory: app
         env:
+          DSH_MAVEN_MIRRORS: '0'
           LITE_KEYSTORE_PASSWORD: ${{ secrets.LITE_KEYSTORE_PASSWORD }}
           LITE_KEY_ALIAS: ${{ secrets.LITE_KEY_ALIAS }}
           LITE_KEY_PASSWORD: ${{ secrets.LITE_KEY_PASSWORD }}
