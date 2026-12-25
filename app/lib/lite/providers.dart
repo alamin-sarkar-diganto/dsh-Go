@@ -65,6 +65,22 @@ const providerPresets = <ProviderPreset>[
     description: 'DeepSeek chat/reasoner model — coding e strong, khoroch kom.',
   ),
   ProviderPreset(
+    id: 'ollama',
+    label: 'Ollama Cloud',
+    baseUrl: 'https://ollama.com/v1',
+    defaultModel: 'gpt-oss:120b-cloud',
+    description: 'Ollama Cloud model — ollama.com theke API key niye '
+        'bosaw, Fetch models diye model bachai koro.',
+  ),
+  ProviderPreset(
+    id: 'ollama-local',
+    label: 'Ollama Local',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'llama3.2',
+    description: 'Nijer PC/server e Ollama cholle tar URL dao '
+        '(phone theke pouchate hobe). Key lage na.',
+  ),
+  ProviderPreset(
     id: 'gguf',
     label: 'GGUF local (llama.cpp)',
     baseUrl: 'http://127.0.0.1:8080/v1',

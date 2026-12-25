@@ -29,7 +29,7 @@ class LiteProvidersPage extends ConsumerStatefulWidget {
 class _State extends ConsumerState<LiteProvidersPage> {
   final _keyControllers = <String, TextEditingController>{};
   final _modelControllers = <String, TextEditingController>{};
-  final _baseController = TextEditingController();
+  final _baseControllers = <String, TextEditingController>{};
   String? _busy;
   String? _message;
   bool _opencodeInstalled = false;
@@ -55,7 +55,9 @@ class _State extends ConsumerState<LiteProvidersPage> {
     for (final c in _modelControllers.values) {
       c.dispose();
     }
-    _baseController.dispose();
+    for (final c in _baseControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -63,6 +65,9 @@ class _State extends ConsumerState<LiteProvidersPage> {
       _keyControllers.putIfAbsent(id, TextEditingController.new);
   TextEditingController _modelFor(String id, String initial) =>
       _modelControllers.putIfAbsent(
+          id, () => TextEditingController(text: initial));
+  TextEditingController _baseFor(String id, String initial) =>
+      _baseControllers.putIfAbsent(
           id, () => TextEditingController(text: initial));
 
   Future<void> _refreshGguf() async {
@@ -131,10 +136,6 @@ class _State extends ConsumerState<LiteProvidersPage> {
   Widget build(BuildContext context) {
     final settings = ref.watch(liteSettingsProvider);
     final controller = ref.read(liteSettingsProvider.notifier);
-    if (_baseController.text.isEmpty) {
-      _baseController.text =
-          settings.providerBaseUrl('custom', 'https://api.example.com/v1');
-    }
     final body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -151,7 +152,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
                 icon: AppIcons.model,
                 tint: 1,
                 title: 'Direct (Pi tools)',
-                subtitle: settings.engine == 'direct' ? 'Active' : 'Tap to use',
+                subtitle: settings.engine == 'direct' ? 'Active' : 'Use korte chap dao',
                 chevron: false,
                 onTap: () => controller.setExtra('engine', 'direct'),
               ),
@@ -180,7 +181,7 @@ class _State extends ConsumerState<LiteProvidersPage> {
               footer: Text(
                 '${preset.description}\n'
                 '${preset.nativeGemini ? 'Native Gemini API.' : 'OpenAI-compatible · ${preset.baseUrl.isEmpty ? 'custom base URL' : preset.baseUrl}'} '
-                'Key stays in secure storage on this phone.',
+                'Key phone er secure storage ei thake.',
               ),
               children: [
                 LiteSettingsTile(
@@ -188,10 +189,10 @@ class _State extends ConsumerState<LiteProvidersPage> {
                   tint: 3,
                   title: settings.activeProvider == preset.id
                       ? 'Active provider'
-                      : 'Use this provider',
+                      : 'Ei provider use koro',
                   subtitle: settings.providerKey(preset.id).isEmpty
-                      ? 'No API key saved'
-                      : 'API key saved',
+                      ? 'API key save kora nai'
+                      : 'API key save ache',
                   chevron: false,
                   onTap: () =>
                       controller.setExtra('activeProvider', preset.id),
@@ -205,19 +206,27 @@ class _State extends ConsumerState<LiteProvidersPage> {
                       decoration: InputDecoration(
                         labelText: '${preset.label} API key',
                         hintText: settings.providerKey(preset.id).isEmpty
-                            ? 'Paste key'
-                            : 'Saved — paste to replace',
+                            ? 'Key bosaw'
+                            : 'Save ache — bodlate notun bosaw',
                       ),
                     ),
                   ),
-                  if (preset.id == 'custom')
+                  if (preset.id == 'custom' ||
+                      preset.id == 'ollama' ||
+                      preset.id == 'ollama-local')
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
                       child: TextField(
-                        controller: _baseController,
-                        decoration: const InputDecoration(
+                        controller: _baseFor(
+                          preset.id,
+                          settings.providerBaseUrl(
+                              preset.id, preset.baseUrl),
+                        ),
+                        decoration: InputDecoration(
                           labelText: 'Base URL (OpenAI-compatible)',
-                          hintText: 'https://api.example.com/v1',
+                          hintText: preset.baseUrl.isEmpty
+                              ? 'https://api.example.com/v1'
+                              : preset.baseUrl,
                         ),
                       ),
                     ),
@@ -244,10 +253,12 @@ class _State extends ConsumerState<LiteProvidersPage> {
                             if (key.isNotEmpty) {
                               await controller.setProviderKey(preset.id, key);
                             }
-                            if (preset.id == 'custom') {
+                            if (preset.id == 'custom' ||
+                                preset.id == 'ollama' ||
+                                preset.id == 'ollama-local') {
                               await controller.setExtra(
-                                  'providerBaseUrl:custom',
-                                  _baseController.text.trim());
+                                  'providerBaseUrl:${preset.id}',
+                                  _baseFor(preset.id, '').text.trim());
                             }
                             await controller.setExtra(
                                 'providerModel:${preset.id}',
@@ -257,14 +268,14 @@ class _State extends ConsumerState<LiteProvidersPage> {
                                   () => _message = '${preset.label} saved');
                             }
                           },
-                          child: const Text('Save'),
+                          child: const Text('Save koro'),
                         ),
                         OutlinedButton(
                           onPressed:
                               _busy == preset.id ? null : () => _fetchModels(preset),
                           child: Text(_busy == preset.id
-                              ? 'Fetching…'
-                              : 'Fetch models'),
+                              ? 'Antese…'
+                              : 'Model ano'),
                         ),
                       ],
                     ),

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../lib/lite/gguf.dart';
+import '../lib/lite/providers.dart';
 import '../lib/lite/ui/chat_screen.dart';
 
 void main() {
@@ -64,6 +65,13 @@ void main() {
       final settings =
           File('lib/lite/ui/settings_page.dart').readAsStringSync();
       expect(settings, contains("value: '$v'"));
+    });
+
+    test('Ollama Cloud + Local provider preset ache', () {
+      final cloud = providerById('ollama');
+      expect(cloud.baseUrl, 'https://ollama.com/v1');
+      final local = providerById('ollama-local');
+      expect(local.baseUrl, contains('11434'));
     });
 
     test('thinking label strips terminal prefixes', () {
