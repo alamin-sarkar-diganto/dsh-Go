@@ -16,6 +16,7 @@ import '../pets.dart';
 import 'pet_maker_page.dart';
 import '../zip_tools.dart';
 import 'agent_bridge.dart';
+import 'i18n.dart';
 
 /// Chat with the agent for one project (or the separate Playground chat):
 /// user bubbles, assistant markdown on a solid surface card (contrast on
@@ -63,13 +64,13 @@ class _PendingApproval {
 }
 
 const _quickActions = <(String, String)>[
-  ('Explain this project',
+  ('Project bujhao',
       'Explain this project: structure, main files, how it works, and anything risky. Do not change code yet.'),
-  ('Find/fix bug',
+  ('Bug khujo/fix koro',
       'Find the most likely bug in this project, explain the root cause, then fix it with the smallest safe change.'),
-  ('Add test',
+  ('Test add koro',
       'Add a focused test for the most important untested behavior in this project, and explain how to run it.'),
-  ('Review change',
+  ('Review koro',
       'Review the current state / latest change of this project like a code reviewer: bugs, risks, missing tests. Do not edit yet.'),
 ];
 
@@ -90,6 +91,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
   Timer? _ggufTimer;
 
   bool get _isPlayground => widget.mode == 'playground';
+  LiteLang get _lang => LiteLang.of(widget.settings);
   double get _chatSize => widget.settings.doubleExtra('chatSize', fallback: 16).clamp(12, 22).toDouble();
   bool _fx(String key, {bool fallback = false}) => widget.settings.boolExtra(key, fallback: fallback);
 
@@ -195,7 +197,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('GGUF local model',
+              Text('GGUF local model (key lage na)',
                   style: Theme.of(ctx).textTheme.titleMedium),
               const SizedBox(height: 6),
               Text(
@@ -208,7 +210,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               if (selected.isNotEmpty)
                 FilledButton.icon(
                   icon: const Icon(AppIcons.done, size: 18),
-                  label: Text('Use $selected'),
+                  label: Text('Use koro: $selected'),
                   onPressed: _ggufBusy
                       ? null
                       : () {
@@ -224,7 +226,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                     await GgufEngine().unload();
                     await _refreshGguf();
                   },
-                  child: const Text('Unload'),
+                  child: const Text('Unload koro'),
                 ),
                 OutlinedButton(
                   onPressed: () async {
@@ -239,12 +241,12 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                       }
                     }
                   },
-                  child: const Text('Load .gguf file'),
+                  child: const Text('.gguf file load koro'),
                 ),
               ]),
               if (models.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                Text('Switch model',
+                Text('Model bodlao',
                     style: Theme.of(ctx).textTheme.labelLarge),
                 for (final model in models)
                   ListTile(
@@ -390,8 +392,8 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
         title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
         content: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 420, maxWidth: 520), child: body),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-          TextButton(onPressed: () { Navigator.pop(ctx); _shareAttachment(file); }, child: const Text('Share')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Bondho')),
+          TextButton(onPressed: () { Navigator.pop(ctx); _shareAttachment(file); }, child: const Text('Share koro')),
           FilledButton(
             onPressed: () async {
               Navigator.pop(ctx);
@@ -399,7 +401,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               final ok = target.isNotEmpty && await NativeLite.openFile(target, mime.isEmpty ? '*/*' : mime);
               if (!ok) _snack('Open khula gelo na, Share try koro.');
             },
-            child: const Text('Open'),
+            child: const Text('Kholo'),
           ),
         ],
       ),
@@ -444,7 +446,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       _approval = null;
       _running = false;
       _logActivity('■ stopped by user');
-      _items = [..._items, LiteChatItem(kind: LiteChatKind.progress, text: 'Stopped.')];
+      _items = [..._items, LiteChatItem(kind: LiteChatKind.progress, text: _lang.t('Thamano hoise.', 'Stopped.'))];
     });
     _scrollToBottom();
   }
@@ -467,14 +469,18 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               'Zip attachments can be opened with zip_list / zip_extract '
               'using the attachment name.]';
     final message = '$text$attachmentNote';
-    if (!widget.settings.hasGeminiKey) {
+    if (widget.settings.sendBlockReason.isNotEmpty) {
       setState(() {
         _items = [
           ..._items,
           LiteChatItem(kind: LiteChatKind.user, text: text, attachments: attachments),
           LiteChatItem(
             kind: LiteChatKind.error,
-            text: 'No Gemini API key yet. Add your AI Studio key in Settings, then send again.',
+            text: widget.settings.sendBlockReason == 'gguf-no-model'
+                ? 'Age GGUF model load koro — niche GGUF chip theke model select kore Use chap dao.'
+                : _lang.t(
+                    'API key bosano nai. Settings theke key bosiye abar pathao, ba GGUF model select koro — GGUF e key lage na.',
+                    'No API key yet. Add it in Settings, or select a GGUF model — GGUF needs no key.'),
           ),
         ];
       });
@@ -600,9 +606,11 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
       return Center(
         child: EmptyView(
           icon: AppIcons.folder,
-          title: 'No project yet',
-          message: 'Create a project and tell Lite Agent what app to build.',
-          actionLabel: 'New project',
+          title: _lang.t('Ekhono project nai', 'No project yet'),
+          message: _lang.t(
+              'Project banaw, tarpor bolo ki app banate hobe.',
+              'Create a project and tell Lite Agent what app to build.'),
+          actionLabel: _lang.t('Notun project', 'New project'),
           onAction: widget.onNewProject,
         ),
       );
@@ -667,9 +675,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
             'Playground er code review koro',
           ]
         : const [
-            'Build a todo app with local storage',
-            'Build a habit tracker app',
-            'Build a notes app with search',
+            'Local storage shoho todo app banaw',
+            'Habit tracker app banaw',
+            'Search shoho notes app banaw',
           ];
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.gutter, vertical: 24),
@@ -677,11 +685,14 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
         children: [
           EmptyView(
             icon: AppIcons.chat,
-            title: _isPlayground ? 'Playground chat' : 'What should we build?',
+            title: _isPlayground
+                ? 'Playground chat'
+                : _lang.t('Ki banabo bolo?', 'What should we build?'),
             message: _isPlayground
                 ? 'Ei chat sudhu Playground folder niye kaj korbe. Project chat alada, mix hobe na.'
-                : 'Describe the app for "${project.name}". Lite Agent writes the code, '
-                      'pushes it to GitHub and builds the APK with GitHub Actions.',
+                : _lang.t(
+                    '"${project.name}" er jonno ki app lagbe bolo. Code likhe GitHub e push kore Actions diye APK baniye dibo.',
+                    'Describe the app for "${project.name}". Lite Agent writes the code, pushes it to GitHub and builds the APK with GitHub Actions.'),
           ),
           const SizedBox(height: 20),
           Wrap(
@@ -707,12 +718,24 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                 ),
             ],
           ),
-          if (widget.settings.loaded && !widget.settings.hasGeminiKey) ...[
+          if (widget.settings.loaded &&
+              widget.settings.sendBlockReason == 'no-api-key') ...[
             const SizedBox(height: 20),
             TextButton.icon(
               onPressed: widget.onOpenSettings,
               icon: const Icon(AppIcons.apiKey, size: 18),
-              label: const Text('Add your Gemini API key in Settings'),
+              label: Text(_lang.t('Settings theke API key bosaw',
+                  'Add your API key in Settings')),
+            ),
+          ],
+          if (widget.settings.loaded &&
+              widget.settings.sendBlockReason == 'gguf-no-model') ...[
+            const SizedBox(height: 20),
+            TextButton.icon(
+              onPressed: _openGgufSheet,
+              icon: const Icon(AppIcons.archive, size: 18),
+              label: Text(_lang.t('Age GGUF model load koro',
+                  'Load a GGUF model first')),
             ),
           ],
         ],
@@ -762,6 +785,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                       return const SizedBox.shrink();
                     }),
                   ],
+                  if (!widget.settings.ggufSelected)
                   GlassSurface(
                     tier: GlassTier.pill,
                     stadium: true,
@@ -789,7 +813,8 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  if (!widget.settings.ggufSelected)
+                    const SizedBox(width: 8),
                   GlassSurface(
                     tier: GlassTier.pill,
                     stadium: true,
@@ -829,8 +854,15 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                       ],
                     ),
                   ),
-                  const Spacer(),
-                  Text(_approxTokens >= 1000 ? '~${(_approxTokens / 1000).toStringAsFixed(1)}k tok' : '~$_approxTokens tok', style: AppType.monoLabel(color: scheme.onSurfaceVariant)),
+                  const Expanded(child: SizedBox(width: 8)),
+                  Text(
+                    _approxTokens >= 1000
+                        ? '~${(_approxTokens / 1000).toStringAsFixed(1)}k tok'
+                        : '~$_approxTokens tok',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: AppType.monoLabel(color: scheme.onSurfaceVariant),
+                  ),
                   if (widget.onNewChat != null) ...[
                     const SizedBox(width: 8),
                     GlassSurface(
@@ -843,7 +875,7 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                         children: [
                           Icon(AppIcons.newChat, size: 14, color: scheme.onSurface),
                           const SizedBox(width: 5),
-                          Text('New chat', style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface)),
+                          Text(_lang.t('Notun chat', 'New chat'), style: theme.textTheme.labelMedium?.copyWith(color: scheme.onSurface)),
                         ],
                       ),
                     ),
@@ -993,7 +1025,9 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      _running ? 'Live activity' : 'Activity',
+                      _running
+                          ? _lang.t('Live kaj', 'Live activity')
+                          : _lang.t('Kaj', 'Activity'),
                       style: AppType.monoLabel(color: colors.codeWellFg, weight: FontWeight.w600),
                     ),
                   ),
@@ -1053,7 +1087,10 @@ class _LiteChatScreenState extends State<LiteChatScreen> {
               textInputAction: TextInputAction.newline,
               style: theme.textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.45, color: scheme.onSurface),
               decoration: InputDecoration(
-                hintText: _isPlayground ? 'Message Playground chat…' : 'Message Lite Agent…',
+                hintText: _isPlayground
+                  ? _lang.t('Playground chat e lekho…',
+                      'Message Playground chat…')
+                  : _lang.t('Lite Agent ke lekho…', 'Message Lite Agent…'),
                 hintStyle: theme.textTheme.bodyLarge?.copyWith(
                   fontSize: 15,
                   height: 1.45,
@@ -1237,7 +1274,7 @@ class _WorkingRowState extends State<_WorkingRow> {
   }
 
   String get _label {
-    const base = 'Working';
+    const base = 'Kaj cholche';
     if (widget.scramble) {
       final chars = base.split('');
       for (var i = 0; i < chars.length; i++) {
@@ -1566,10 +1603,10 @@ class _ApprovalCard extends StatelessWidget {
   final VoidCallback onDeny;
 
   String get _title => switch (toolName) {
-    'github_push' => 'Allow pushing to GitHub?',
-    'build_apk' => 'Allow starting the APK build?',
-    'run_linux_command' => 'Allow this Linux command?',
-    _ => 'Allow $toolName?',
+    'github_push' => 'GitHub e push korte diba?',
+    'build_apk' => 'APK build shuru korte diba?',
+    'run_linux_command' => 'Ei Linux command chalate diba?',
+    _ => '$toolName chalate diba?',
   };
 
   String get _detail {
@@ -1617,7 +1654,7 @@ class _ApprovalCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Ask mode is on. Nothing runs until you allow it.',
+                  'Ask mode on ache. Allow na dile kichu cholbe na.',
                   style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 12),
@@ -1634,9 +1671,9 @@ class _ApprovalCard extends StatelessWidget {
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    Expanded(child: OutlinedButton(onPressed: onDeny, child: const Text('Deny'))),
+                    Expanded(child: OutlinedButton(onPressed: onDeny, child: const Text('Na'))),
                     const SizedBox(width: 12),
-                    Expanded(child: FilledButton(onPressed: onAllow, child: const Text('Allow once'))),
+                    Expanded(child: FilledButton(onPressed: onAllow, child: const Text('Ekbar allow'))),
                   ],
                 ),
               ],

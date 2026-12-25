@@ -122,7 +122,7 @@ class LitePlugin {
   final String prompt;
   final bool enabled;
 
-  /// False for DSH market plugins that need the Linux runtime Lite
+  /// False for runtime plugins Lite cannot run
   /// does not ship. Those are listed honestly, never faked as working.
   final bool compatible;
   final String note;
@@ -270,7 +270,7 @@ class PluginStore {
               runtime.contains('node')) {
             compatible = false;
             note =
-                'Needs a Node/runtime host. Installed as reference only; use Plugin Market skill/MCP instead.';
+                'Runtime plugin — reference hisebe thakbe, code cholbe na.';
           }
         }
       } catch (_) {
@@ -305,7 +305,7 @@ class PluginStore {
     return plugin;
   }
 
-  /// DSH Go plugin market listing (ccch1mneyyy/dsh-go-market). Market
+  /// Onner plugin listing. Market
   /// plugins are npm/runtime packages for the full DSH host; Lite lists
   /// them with an honest compatibility verdict instead of pretending.
   Future<List<LitePlugin>> marketList() async {
@@ -325,13 +325,19 @@ class PluginStore {
       for (final entry in decoded.whereType<Map>()) {
         final name = entry['name'] as String? ?? '';
         if (!name.endsWith('.json')) continue;
+        // Ajaira repo file (package-lock/policy type) plugin na.
+        final lower = name.toLowerCase();
+        if (lower.contains('package') || lower.contains('policy') ||
+            lower.contains('lock') || lower.startsWith('readme') ||
+            lower.startsWith('index')) {
+          continue;
+        }
         out.add(LitePlugin(
           name: name.replaceAll('.json', ''),
           source: entry['download_url'] as String? ?? entry['html_url'] as String? ?? '',
-          description: 'DSH Go market plugin',
+          description: 'Onner plugin',
           compatible: false,
-          note:
-              'Market plugins run on the DSH runtime host, which Lite does not ship. Use Install from GitHub for prompt/skill plugins, or ask the agent for an alternative.',
+          note: 'Ei plugin ekhane cholbe na, reference hisebe thakbe.',
           enabled: false,
         ));
       }

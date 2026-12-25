@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
@@ -14,8 +13,7 @@ import 'lite_widgets.dart';
 /// servers. Skill packs install offline as prompt plugins the agent
 /// follows. MCP servers run inside Ubuntu (npx) when enabled — the
 /// agent launches them via run_linux_command; Ubuntu + Node pack
-/// required, said plainly. DSH market list stays visible with its
-/// honest compatibility note.
+/// required, said plainly. Sudhu real, chole emon plugin ekhane.
 class LitePluginMarketBody extends ConsumerStatefulWidget {
   const LitePluginMarketBody({super.key});
   @override
@@ -26,12 +24,10 @@ class _State extends ConsumerState<LitePluginMarketBody> {
   final _store = PluginStore();
   final _source = TextEditingController();
   List<LitePlugin> _installed = [];
-  List<LitePlugin> _market = [];
   bool _busy = false;
   bool _linuxReady = false;
   String _filter = 'all';
   String? _message;
-  DateTime? _marketUpdated;
 
   @override
   void initState() {
@@ -48,15 +44,6 @@ class _State extends ConsumerState<LitePluginMarketBody> {
   Future<void> _load() async {
     try {
       final installed = await _store.list();
-      // Daily auto-update: registry refresh once per day on open.
-      final prefs = await SharedPreferences.getInstance();
-      final last = prefs.getInt('lite.marketRefreshedAt') ?? 0;
-      _marketUpdated =
-          last == 0 ? null : DateTime.fromMillisecondsSinceEpoch(last);
-      if (DateTime.now().millisecondsSinceEpoch - last >
-          const Duration(days: 1).inMilliseconds) {
-        _loadMarket();
-      }
       final status = await LinuxEnv().status();
       if (mounted) {
         setState(() {
@@ -100,67 +87,6 @@ class _State extends ConsumerState<LitePluginMarketBody> {
         setState(() => _message = plugin.compatible
             ? '"${plugin.name}" install hoise'
             : '"${plugin.name}" reference hisebe install: ${plugin.note}');
-      }
-    } catch (e) {
-      if (mounted) setState(() => _message = 'Install fail: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _loadMarket() async {
-    setState(() => _busy = true);
-    try {
-      final market = await _store.marketList();
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setInt(
-          'lite.marketRefreshedAt', DateTime.now().millisecondsSinceEpoch);
-      if (mounted) {
-        setState(() {
-          _market = market;
-          _marketUpdated = DateTime.now();
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _message = 'Market load fail: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _installOther(LitePlugin plugin) async {
-    final lang = LiteLang.of(ref.read(liteSettingsProvider));
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(lang.t('Safety warning', 'Safety warning')),
-        content: Text(lang.t(
-          'Onner plugin install korteso. Plugin er instruction agent '
-              'follow korbe — biswas na hole install koiro na. Runtime '
-              'plugin hole reference hisebe thakbe, code cholbe na.',
-          'You are installing someone else\'s plugin. The agent will '
-              'follow its instructions — only install if you trust it. '
-              'Runtime plugins stay reference-only; no code runs.',
-        )),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(lang.t('Na', 'Cancel'))),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Install')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    setState(() => _busy = true);
-    try {
-      final installed = await _store.install(plugin.source);
-      await _load();
-      if (mounted) {
-        setState(() => _message = installed.compatible
-            ? '"${installed.name}" install + enable hoise'
-            : '"${installed.name}" install hoise (reference): ${installed.note}');
       }
     } catch (e) {
       if (mounted) setState(() => _message = 'Install fail: $e');
@@ -288,7 +214,7 @@ class _State extends ConsumerState<LitePluginMarketBody> {
                       ? (plugin.description.isEmpty
                           ? plugin.source
                           : plugin.description)
-                      : 'Reference only — ${plugin.note}',
+                      : 'Reference hisebe ache — ${plugin.note}',
                   value: plugin.enabled && plugin.compatible,
                   onChanged: plugin.compatible
                       ? (v) async {
@@ -311,44 +237,6 @@ class _State extends ConsumerState<LitePluginMarketBody> {
               ],
             ],
           ),
-        LiteSettingsSection(
-          title: 'DSH Go market',
-          footer: Text(lang.t(
-            'DSH market plugin gula runtime host e chole; Lite e Ubuntu '
-                'ache, kintu DSH runtime nai — tai egula reference '
-                'hisebe dekhano hoy, cholbe bole mithya bola hobe na.',
-            'DSH market plugins need the DSH runtime host; Lite has '
-                'Ubuntu but not that runtime — listed as reference only.',
-          )),
-          children: [
-            LiteSettingsTile(
-              icon: AppIcons.pluginInventory,
-              tint: 6,
-              title: lang.t('Market list ano', 'Load market list'),
-              subtitle: _market.isEmpty
-                  ? lang.t('Tap kore list dekho (protidin auto-update hoy)',
-                      'Tap to load (auto-updates daily)')
-                  : '${_market.length} plugin · updated ${_marketUpdated?.toString().substring(0, 16) ?? ''}',
-              chevron: false,
-              onTap: _busy ? null : _loadMarket,
-            ),
-            for (final plugin in _market)
-              LiteSettingsTile(
-                icon: AppIcons.plugin,
-                tint: 6,
-                title: plugin.name,
-                subtitle: plugin.note,
-                trailing: _isInstalled(plugin.name)
-                    ? const Icon(AppIcons.done, size: 18)
-                    : FilledButton(
-                        onPressed:
-                            _busy ? null : () => _installOther(plugin),
-                        child: const Text('Install'),
-                      ),
-                chevron: false,
-              ),
-          ],
-        ),
       ],
     );
   }

@@ -245,7 +245,7 @@ Code rules:
       return;
     }
     final preset = providerById(settings.activeProvider);
-    if (preset.id != 'gguf' && settings.providerKey(preset.id).trim().isEmpty) {
+    if (settings.sendBlockReason == 'no-api-key') {
       controller.add(AgentErrorEvent(
         'No ${preset.label} API key set. Add it in Settings > Providers first.',
       ));
@@ -313,7 +313,8 @@ Code rules:
         thinkingLevel: settings.thinkingLevel,
       );
 
-      await _maybeCompact(gemini, controller);
+      // GGUF/native: Gemini compact call na, key lagbe na.
+      if (!settings.usesLocalGguf) await _maybeCompact(gemini, controller);
       final expandedMessage = await _expandTemplate(userMessage);
       final parts = <Map<String, dynamic>>[
         {'text': expandedMessage},
@@ -335,7 +336,7 @@ Code rules:
         final modelName = settings.stringExtra('ggufModel');
         if (modelName.isEmpty) {
           throw ProviderException(
-              'No GGUF model selected. Settings > Agent Engine > GGUF, ba chat panel GGUF chip.');
+              'Age GGUF model load koro — chat panel er GGUF chip theke model select kore Use chap dao.');
         }
         final sampling = GgufSampling(
           contextSize:

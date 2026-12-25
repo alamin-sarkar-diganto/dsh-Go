@@ -111,8 +111,44 @@ class LiteSettings {
       stringExtra('providerModel:$id', fallback: fallback);
   String providerBaseUrl(String id, String fallback) =>
       stringExtra('providerBaseUrl:$id', fallback: fallback);
-  String providerKey(String id) =>
-      id == 'gemini' ? geminiApiKey : (providerKeys[id] ?? '');
+  String providerKey(String id) => id == 'gguf'
+      ? ''
+      : id == 'gemini'
+          ? geminiApiKey
+          : (providerKeys[id] ?? '');
+
+  /// GGUF/native selected: chat runs on-phone, no API key ever.
+  bool get ggufSelected => activeProvider == 'gguf';
+  String get ggufModelName => stringExtra('ggufModel').trim();
+
+  /// OpenCode choices (`provider/model:role,...`) all local GGUF.
+  bool get opencodeAllGguf {
+    if (engine != 'opencode') return false;
+    final parts = stringExtra('opencodeModels')
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return parts.isNotEmpty &&
+        parts.every((e) => e.startsWith('gguf/'));
+  }
+
+  bool get usesLocalGguf => ggufSelected || opencodeAllGguf;
+
+  /// '' = send allowed. 'gguf-no-model' / 'no-api-key' otherwise.
+  /// GGUF selected + no key must pass: native engine, no gate.
+  String get sendBlockReason {
+    if (usesLocalGguf) {
+      final hasChoiceModel = stringExtra('opencodeModels')
+          .split(',')
+          .any((e) => e.trim().startsWith('gguf/') &&
+              e.trim().length > 'gguf/'.length);
+      return (ggufModelName.isNotEmpty || hasChoiceModel)
+          ? ''
+          : 'gguf-no-model';
+    }
+    return providerKey(activeProvider).trim().isEmpty ? 'no-api-key' : '';
+  }
 
   bool boolExtra(String key, {bool fallback = false}) {
     final v = extras[key];
@@ -140,7 +176,7 @@ class LiteSettings {
   }
 
   /// True when the agent can actually run end to end.
-  bool get isConfigured => hasGeminiKey && hasGithubToken;
+  bool get isConfigured => sendBlockReason.isEmpty;
 
   LiteSettings copyWith({
     bool? loaded,
@@ -400,9 +436,11 @@ class LiteSettingsController extends Notifier<LiteSettings> {
   }
 
   Future<void> setExtra(String key, String value) async {
+    // State first: back-to-back setExtra calls (ggufModel +
+    // activeProvider) compose instead of overwriting each other.
     final next = {...state.extras, key: value};
-    await _store.setExtras(next);
     state = state.copyWith(extras: Map.unmodifiable(next));
+    await _store.setExtras(next);
   }
 
   Future<void> setBoolExtra(String key, bool value) =>
@@ -410,8 +448,8 @@ class LiteSettingsController extends Notifier<LiteSettings> {
 
   Future<void> setProviderKey(String providerId, String value) async {
     final next = {...state.providerKeys, providerId: value.trim()};
-    await _store.setProviderKeys(next);
     state = state.copyWith(providerKeys: Map.unmodifiable(next));
+    await _store.setProviderKeys(next);
   }
 }
 

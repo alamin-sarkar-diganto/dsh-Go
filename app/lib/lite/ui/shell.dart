@@ -189,11 +189,11 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('New Playground chat?'),
+          title: const Text('Notun Playground chat?'),
           content: const Text('Playground chat history clear hoye jabe. Folder er file thakbe.'),
           actions: [
             TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('New chat')),
+            FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('Notun chat')),
           ],
         ),
       );
@@ -218,10 +218,10 @@ class _LiteShellState extends ConsumerState<LiteShell> {
         _mode = 'project';
       });
       _scaffoldKey.currentState?.closeDrawer();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('New chat: "${fork.name}"')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Notun chat: "${fork.name}"')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('New chat failed: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Notun chat fail: $e')));
     }
   }
 
@@ -437,7 +437,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                   ? Center(
                       child: EmptyView(
                         icon: AppIcons.error,
-                        title: 'Could not load projects',
+                        title: 'Project load holo na',
                         message: _loadError,
                         actionLabel: 'Retry',
                         onAction: _loadProjects,
@@ -492,80 +492,109 @@ class _LiteShellState extends ConsumerState<LiteShell> {
       );
     }
 
+    final shortModel = settings.activeProvider == 'gguf' &&
+            ggufName.isNotEmpty
+        ? 'GGUF: ${ggufName.replaceAll('.gguf', '')}'
+        : modelLabel;
+    Widget actionChip(IconData icon, String label, VoidCallback? onTap,
+        {bool busy = false}) {
+      return GlassSurface(
+        tier: GlassTier.chrome,
+        stadium: true,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        onTap: onTap,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (busy)
+            const SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            Icon(icon, size: 17, color: theme.colorScheme.onSurface),
+          const SizedBox(width: 7),
+          Text(label,
+              maxLines: 1,
+              softWrap: false,
+              style: theme.textTheme.labelLarge),
+        ]),
+      );
+    }
+
     return Padding(
       padding: EdgeInsets.fromLTRB(12, topPad + 8, 12, 8),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          circleButton(AppIcons.menu,
-              () => _scaffoldKey.currentState?.openDrawer(), 'Menu'),
-          const SizedBox(width: 10),
-          // Horizontally scrollable button bar: buttons never squeeze,
-          // overflow scrolls instead (build icon stays tappable).
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  GlassSurface(
-                    tier: GlassTier.chrome,
-                    stadium: true,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                    onTap: () => _scaffoldKey.currentState?.openDrawer(),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 150),
+          // Row 1: menu + project naam (full) + model + new chat.
+          // Scroll na, kata porbe na — lomba naam holei sudhu ellipsis.
+          Row(
+            children: [
+              circleButton(AppIcons.menu,
+                  () => _scaffoldKey.currentState?.openDrawer(), 'Menu'),
+              const SizedBox(width: 8),
+              Expanded(
+                child: GlassSurface(
+                  tier: GlassTier.chrome,
+                  stadium: true,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 16, vertical: 14),
+                  onTap: () => _scaffoldKey.currentState?.openDrawer(),
+                  child: Text(
+                    _isPlayground
+                        ? 'Playground chat'
+                        : (project?.name ?? 'Lite Agent'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 132),
+                child: GlassSurface(
+                  tier: GlassTier.chrome,
+                  stadium: true,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 14),
+                  onTap: _openModelPicker,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(AppIcons.model,
+                        size: 16,
+                        color: theme.colorScheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Flexible(
                       child: Text(
-                        _isPlayground
-                            ? 'Playground chat'
-                            : (project?.name ?? 'Lite Agent'),
+                        shortModel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                        style: theme.textTheme.labelLarge,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  GlassSurface(
-                    tier: GlassTier.chrome,
-                    stadium: true,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                    onTap: _openModelPicker,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(AppIcons.model,
-                            size: 16,
-                            color: theme.colorScheme.onSurfaceVariant),
-                        const SizedBox(width: 6),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 130),
-                          child: Text(
-                            modelLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelLarge,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  circleButton(AppIcons.newChat, _newChat, 'New chat'),
-                  const SizedBox(width: 10),
-                  circleButton(AppIcons.archive,
-                      _exporting ? null : _exportZip, 'Export zip',
-                      busy: _exporting),
-                  const SizedBox(width: 10),
-                  circleButton(Icons.code, _openIde, 'IDE'),
-                  if (project != null && !_isPlayground) ...[
-                    const SizedBox(width: 10),
-                    circleButton(AppIcons.working, _openBuild, 'Build APK'),
-                  ],
-                  const SizedBox(width: 4),
-                ],
+                  ]),
+                ),
               ),
+              const SizedBox(width: 8),
+              circleButton(AppIcons.newChat, _newChat, 'Notun chat'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Row 2: kajer button gula, label shoho, scrollable,
+          // prottekta full dekhabe (48dp touch target).
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                actionChip(Icons.code, 'IDE', _openIde),
+                if (project != null && !_isPlayground) ...[
+                  const SizedBox(width: 8),
+                  actionChip(AppIcons.working, 'Build APK', _openBuild),
+                ],
+                const SizedBox(width: 8),
+                actionChip(AppIcons.archive, 'Zip export',
+                    _exporting ? null : _exportZip,
+                    busy: _exporting),
+              ],
             ),
           ),
         ],
@@ -612,7 +641,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                         children: [
                           Icon(AppIcons.add, size: 15, color: theme.colorScheme.onSurface),
                           const SizedBox(width: 5),
-                          Text('New project', style: theme.textTheme.labelLarge),
+                          Text('Notun project', style: theme.textTheme.labelLarge),
                         ],
                       ),
                     ),
@@ -622,7 +651,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
                 child: Text(
-                  'Projects',
+                  'Project gula',
                   style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -632,8 +661,8 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                         child: EmptyView(
                           compact: true,
                           icon: AppIcons.folder,
-                          title: 'No projects yet',
-                          message: 'Tap New project to start.',
+                          title: 'Ekhono project nai',
+                          message: 'Notun project chap diye shuru koro.',
                         ),
                       )
                     : ListView.builder(
@@ -655,7 +684,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                               child: LiteListRow(
                                 icon: AppIcons.folder,
                                 title: project.name,
-                                subtitle: project.githubRepo ?? 'Not pushed yet',
+                                subtitle: project.githubRepo ?? 'Ekhono push hoy nai',
                                 selected: isSelected,
                                 trailing: LiteStatusChip(tone: tone, label: statusLabel),
                                 chevron: false,
@@ -691,7 +720,7 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                     ),
                     LiteListRow(
                       icon: AppIcons.folder,
-                      title: 'Playground files',
+                      title: 'Playground file gula',
                       subtitle: settings.playgroundName.trim().isEmpty
                           ? 'Device storage folder pick koro'
                           : settings.playgroundName,
@@ -699,33 +728,33 @@ class _LiteShellState extends ConsumerState<LiteShell> {
                     ),
                     LiteListRow(
                       icon: AppIcons.newChat,
-                      title: 'New chat',
-                      subtitle: 'Fork current chat as a new session',
+                      title: 'Notun chat',
+                      subtitle: 'Ei chat theke notun chat banaw',
                       onTap: _newChat,
                     ),
                     LiteListRow(
                       icon: AppIcons.archive,
-                      title: _importing ? 'Importing zip…' : 'Import zip',
-                      subtitle: 'Extract a .zip into Project or Playground',
+                      title: _importing ? 'Zip import hocche…' : 'Zip import koro',
+                      subtitle: '.zip Project ba Playground e extract koro',
                       onTap: _importing ? null : _importZip,
                     ),
                     LiteListRow(
                       icon: AppIcons.archive,
-                      title: 'Export zip',
-                      subtitle: _isPlayground ? 'Playground text files to Downloads' : 'Current project to Downloads',
+                      title: 'Zip export koro',
+                      subtitle: _isPlayground ? 'Playground file Downloads e' : 'Ei project Downloads e',
                       onTap: _exporting ? null : _exportZip,
                     ),
                     if (selected != null && !_isPlayground)
                       LiteListRow(
                         icon: AppIcons.working,
                         title: 'Build',
-                        subtitle: 'Status, error log and APK',
+                        subtitle: 'Status, error log ar APK',
                         onTap: _openBuild,
                       ),
                     LiteListRow(
                       icon: AppIcons.settings,
                       title: 'Settings',
-                      subtitle: 'Gemini key, model, GitHub token',
+                      subtitle: 'Provider, model, GGUF, GitHub token',
                       onTap: _openSettings,
                     ),
                   ],
@@ -764,18 +793,18 @@ class _NewProjectDialogState extends State<_NewProjectDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('New project'),
+      title: const Text('Notun project'),
       content: TextField(
         controller: _name,
         autofocus: true,
         textInputAction: TextInputAction.done,
         onSubmitted: (_) => _create(),
         onChanged: (_) => setState(() {}),
-        decoration: const InputDecoration(hintText: 'Project name, e.g. Todo App'),
+        decoration: const InputDecoration(hintText: 'Project er naam, jemon Todo App'),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
-        FilledButton(onPressed: _name.text.trim().isEmpty ? null : _create, child: const Text('Create')),
+        FilledButton(onPressed: _name.text.trim().isEmpty ? null : _create, child: const Text('Banaw')),
       ],
     );
   }
@@ -860,7 +889,7 @@ class _ImportZipDialogState extends State<_ImportZipDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: const Text('Na'),
         ),
         FilledButton(
           onPressed: () =>

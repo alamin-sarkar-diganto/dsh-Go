@@ -146,49 +146,6 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     }
   }
 
-  Future<void> _showMarket() async {
-    setState(() => _pluginBusy = true);
-    try {
-      final market = await _pluginStore.marketList();
-      if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('DSH Go plugin market'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: market.isEmpty
-                ? const Text('Market list khali ashlo. GitHub theke prompt/skill plugin install koro.')
-                : ListView(
-                    shrinkWrap: true,
-                    children: [
-                      const Text(
-                        'Market plugin gula DSH runtime host e chole — '
-                        'tai egula ekhane cholbe na. Prompt/skill plugin GitHub theke install koro.',
-                      ),
-                      const SizedBox(height: 12),
-                      for (final plugin in market)
-                        ListTile(
-                          dense: true,
-                          leading: const Icon(AppIcons.plugin, size: 18),
-                          title: Text(plugin.name),
-                          subtitle: Text(plugin.note),
-                        ),
-                    ],
-                  ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
-          ],
-        ),
-      );
-    } catch (e) {
-      _snack('Market load failed: ${liteReadableError(e)}');
-    } finally {
-      if (mounted) setState(() => _pluginBusy = false);
-    }
-  }
-
   // --------------------------------------------------------------- phone
 
   Future<void> _loadPhoneStatus() async {
@@ -301,7 +258,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
     final picked = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: const Text('Thinking level'),
+        title: const Text('Thinking level (chinta koto govir)'),
         children: [
           for (final level in LiteSettings.thinkingLevels)
             SimpleDialogOption(
@@ -576,7 +533,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   title: plugin.name,
                   subtitle: plugin.compatible
                       ? (plugin.description.isEmpty ? plugin.source : plugin.description)
-                      : 'Reference only — ${plugin.note}',
+                      : 'Reference hisebe ache — ${plugin.note}',
                   value: plugin.enabled && plugin.compatible,
                   onChanged: plugin.compatible
                       ? (v) async {
@@ -590,7 +547,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                   icon: AppIcons.delete,
                   tint: 4,
                   danger: true,
-                  title: 'Remove ${plugin.name}',
+                  title: 'Soriye dao: ${plugin.name}',
                   chevron: false,
                   onTap: () async {
                     await _pluginStore.remove(plugin.name);
@@ -627,9 +584,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.pluginInventory,
                 tint: 5,
-                title: 'Plugin market',
-                subtitle: 'DSH Go market list + Lite compatibility note',
-                onTap: _pluginBusy ? null : _showMarket,
+                title: 'Plugin Market',
+                subtitle: 'Skill pack / MCP plugin install koro',
+                onTap: () => setState(() => _tab = 'market'),
               ),
             ],
           ),
@@ -640,7 +597,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           LiteSettingsSection(
             title: lang.t('Model save (Agent Engine)', 'Model (saved in Agent Engine)'),
             footer: const Text(
-              'Your own Google AI Studio key. Stored in Android secure storage on this phone only.',
+              'Tomar nijer Google AI Studio key. Sudhu ei phone er secure storage e thake. GGUF use korle key lage na.',
             ),
             children: [
               _SecretField(
@@ -665,14 +622,14 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.tip,
                 tint: 4,
-                title: 'Thinking level',
+                title: lang.t('Thinking level', 'Thinking level'),
                 subtitle: _thinkingLabel(settings.thinkingLevel),
                 onTap: _openThinkingPicker,
               ),
               LiteSettingsTile(
                 icon: AppIcons.refresh,
                 tint: 1,
-                title: 'Fetch models',
+                title: lang.t('Model list ano', 'Fetch models'),
                 subtitle:
                     _fetchModelsResult ??
                     (settings.fetchedModelIds.isNotEmpty
@@ -697,7 +654,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 onTap: _fetchingModels ? null : _fetchModels,
               ),
               _TextFieldRow(
-                label: 'Model ID (advanced)',
+                label: lang.t('Model ID (advanced)', 'Model ID (advanced)'),
                 controller: _modelId,
                 hint: LiteSettings.defaultModelId,
                 onSave: () async {
@@ -711,18 +668,18 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ------------------------------------------------------- Agent
           if (_tab == 'behavior')
           LiteSettingsSection(
-            title: 'Agent Behavior',
+            title: lang.t('Agent Behavior', 'Agent Behavior'),
             footer: Text(
               settings.fullAuto
-                  ? 'Full auto: the agent pushes and builds without asking.'
-                  : 'Ask mode: the agent asks in chat before pushing to GitHub or starting a build.',
+                  ? 'Full auto: na jiggesh korei push/build korbe.'
+                  : 'Ask mode: GitHub push / build er age chat e jiggesh korbe.',
             ),
             children: [
               LiteSettingsSwitchTile(
                 icon: AppIcons.autoApprove,
                 tint: 3,
                 title: 'Full auto',
-                subtitle: settings.fullAuto ? 'Push and build without asking' : 'Ask before push / build',
+                subtitle: settings.fullAuto ? 'Na jiggesh korei push/build' : 'Push/build er age jiggesh korbe',
                 value: settings.fullAuto,
                 onChanged: (value) => controller.setFullAuto(value),
               ),
@@ -750,7 +707,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.testConnection,
                 tint: 2,
-                title: 'Test token',
+                title: lang.t('Token test koro', 'Test token'),
                 subtitle: _tokenTestResult,
                 trailing: _testingToken
                     ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
@@ -908,7 +865,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // -------------------------------------------------- Permission
           if (_tab == 'agentic')
           LiteSettingsSection(
-            title: 'Permission',
+            title: lang.t('Permission', 'Permission'),
             footer: const Text(
               'Sensitive action (payment, delete, send, password…) e agent age approval chaibe. '
               'Lock screen / secure / banking screen control kora jabe na. Root nai.',
@@ -1001,7 +958,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsSwitchTile(
                 icon: AppIcons.keepAlive,
                 tint: 6,
-                title: 'Background running',
+                title: lang.t('Background e cholbe', 'Background running'),
                 subtitle: 'App background e agent kaj chaliye jabe',
                 value: settings.boolExtra('backgroundRunning'),
                 onChanged: _setBackgroundRunning,
@@ -1009,7 +966,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.permissions,
                 tint: 7,
-                title: 'System permission',
+                title: lang.t('System permission', 'System permission'),
                 subtitle: 'App info / Android permission settings',
                 onTap: () => _openNativeSettings('app', 'App settings'),
               ),
@@ -1019,10 +976,10 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // --------------------------------------------- Personalization
           if (_tab == 'behavior')
           LiteSettingsSection(
-            title: 'Personalization',
+            title: lang.t('Personalization (tomar style)', 'Personalization'),
             children: [
               _TextFieldRow(
-                label: 'Your name',
+                label: lang.t('Tomar naam', 'Your name'),
                 controller: _userName,
                 hint: 'Agent tomake ki name chinbe',
                 onSave: () async {
@@ -1031,7 +988,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 },
               ),
               _TextFieldRow(
-                label: 'Call style',
+                label: lang.t('Ki bole dakbe', 'Call style'),
                 controller: _callStyle,
                 hint: 'Agent tomake kivabe dakbe, e.g. beb',
                 onSave: () async {
@@ -1045,7 +1002,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // -------------------------------------------------- Appearance
           if (_tab == 'appearance')
           LiteSettingsSection(
-            title: 'Appearance',
+            title: lang.t('Appearance (dekhte kemon)', 'Appearance'),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -1141,7 +1098,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 icon: Icons.blur_on,
                 tint: 3,
                 title: 'Liquid Glass',
-                subtitle: 'Editable glass cards: blur, transparency, squish/spring, presets',
+                subtitle: 'Glass card sajaw: blur, transparency, squish/spring, preset',
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const LiteLiquidGlassPage(),
@@ -1174,7 +1131,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ------------------------------------------------- Performance
           if (_tab == 'appearance')
           LiteSettingsSection(
-            title: 'Performance',
+            title: lang.t('Performance', 'Performance'),
             footer: const Text('Refresh rate display jeta support kore setai dekhabe. Beshi Hz = smooth, battery beshi khabe.'),
             children: [
               Padding(
@@ -1219,7 +1176,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ------------------------------------------- Interface effects
           if (_tab == 'appearance')
           LiteSettingsSection(
-            title: 'Interface effects',
+            title: lang.t('Interface effects', 'Interface effects'),
             children: [
               boolTile(AppIcons.theme, 0, 'Glass bar', 'Composer / toolbar glass style', 'glassBar', fallback: true),
               boolTile(AppIcons.modes, 1, 'Interface animation', 'UI movement animation', 'interfaceAnimation', fallback: true),
@@ -1240,7 +1197,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsSwitchTile(
                 icon: AppIcons.keepAlive,
                 tint: 0,
-                title: 'Background running',
+                title: lang.t('Background e cholbe', 'Background running'),
                 subtitle: 'Screen off / app background eo kaj cholbe',
                 value: settings.boolExtra('backgroundRunning'),
                 onChanged: _setBackgroundRunning,
@@ -1248,7 +1205,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.permissions,
                 tint: 1,
-                title: 'System permission',
+                title: lang.t('System permission', 'System permission'),
                 subtitle: 'Android app permission settings',
                 onTap: () => _openNativeSettings('app', 'App settings'),
               ),
@@ -1271,7 +1228,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.notificationsOn,
                 tint: 1,
-                title: 'Test notification',
+                title: lang.t('Notification test koro', 'Test notification'),
                 chevron: false,
                 onTap: () async {
                   try {
@@ -1285,7 +1242,7 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
               LiteSettingsTile(
                 icon: AppIcons.settings,
                 tint: 2,
-                title: 'Notification settings',
+                title: lang.t('Notification settings', 'Notification settings'),
                 subtitle: 'Android notification permission',
                 onTap: () => _openNativeSettings('notifications', 'Notification settings'),
               ),
@@ -1295,10 +1252,10 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           // ----------------------------------------------- Help & About
           if (_tab == 'more')
           LiteSettingsSection(
-            title: 'Help / About',
+            title: lang.t('Help / About', 'Help / About'),
             children: [
               const LiteInfoRow(label: 'App', value: 'Lite Agent'),
-              const LiteInfoRow(label: 'Version', value: '1.7.1'),
+              const LiteInfoRow(label: 'Version', value: '1.8.1'),
               LiteInfoRow(
                   label: lang.t('Developer', 'Developer'),
                   value: 'Alamin Sarkar Diganto'),

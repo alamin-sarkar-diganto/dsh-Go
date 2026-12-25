@@ -378,7 +378,7 @@ class AgentTools {
       ),
       tool(
         'plugin_list',
-        'List installed plugins and the DSH market compatibility verdict.',
+        'List installed plugins.',
         {},
         [],
       ),
@@ -2453,8 +2453,7 @@ class AgentTools {
     return {
       'ok': true,
       'installed': installed.map((p) => p.toJson()).toList(),
-      'market_note': 'DSH market plugins need the DSH runtime host; Lite '
-          'lists them in Settings > Capability with compatibility verdicts.',
+      'market_note': 'Plugin Market e skill pack/MCP install hoy.',
     };
   }
 

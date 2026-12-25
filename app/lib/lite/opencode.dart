@@ -356,8 +356,8 @@ class OpenCodeEngine {
       final name = ggufChoice?.model ?? settings.stringExtra('ggufModel');
       if (name.isEmpty) {
         throw ProviderException(
-            'No GGUF model selected. Chat panel GGUF chip theke model '
-            'load kore Use chap dao.');
+            'Age GGUF model load koro — chat panel er GGUF chip theke '
+            'model select kore Use chap dao.');
       }
       GgufEngine.configure(GgufSampling(
         contextSize: settings.doubleExtra('ggufCtx', fallback: 2048).round(),
