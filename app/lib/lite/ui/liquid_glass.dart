@@ -1,5 +1,7 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
@@ -93,6 +95,37 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   double _scale = 1;
+  final _cardKey = GlobalKey();
+  Rect? _rectPx;
+  ScrollPosition? _scrollPos;
+
+  static ui.FragmentProgram? _program;
+  static bool _programRequested = false;
+
+  static void _ensureProgram(void Function() onReady) {
+    if (_program != null || !ui.ImageFilter.isShaderFilterSupported) return;
+    if (_programRequested) return;
+    _programRequested = true;
+    ui.FragmentProgram.fromAsset('shaders/fx/liquid_glass.frag').then(
+      (p) {
+        _program = p;
+        onReady();
+      },
+      onError: (Object _) {},
+    );
+  }
+
+  void _measure() {
+    final ctx = _cardKey.currentContext;
+    if (ctx == null) return;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final offset = box.localToGlobal(Offset.zero);
+    final rect = Rect.fromLTWH(offset.dx * dpr, offset.dy * dpr,
+        box.size.width * dpr, box.size.height * dpr);
+    if (rect != _rectPx && mounted) setState(() => _rectPx = rect);
+  }
 
   @override
   void initState() {
@@ -102,10 +135,27 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
         if (mounted) setState(() => _scale = _controller.value);
       });
     _controller.value = 1;
+    _ensureProgram(() {
+      if (mounted) setState(() {});
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final pos = Scrollable.maybeOf(context)?.position;
+    if (pos != _scrollPos) {
+      _scrollPos?.removeListener(_measure);
+      _scrollPos = pos;
+      _scrollPos?.addListener(_measure);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
   }
 
   @override
   void dispose() {
+    _scrollPos?.removeListener(_measure);
     _controller.dispose();
     super.dispose();
   }
@@ -152,10 +202,27 @@ class _LiquidGlassCardState extends State<LiquidGlassCard>
       stops: const [0, 0.35, 0.75, 1],
     );
 
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final program = _program;
+    final rect = _rectPx;
+    ui.ImageFilter? shaderFilter;
+    if (program != null && rect != null) {
+      final shader = program.fragmentShader()
+        ..setFloat(2, rect.left)
+        ..setFloat(3, rect.top)
+        ..setFloat(4, rect.width)
+        ..setFloat(5, rect.height)
+        ..setFloat(6, widget.borderRadius.topLeft.x * dpr)
+        ..setFloat(7, config.blur * 0.9 * dpr)
+        ..setFloat(8, 16.0 * dpr);
+      shaderFilter = ui.ImageFilter.shader(shader);
+    }
     Widget card = ClipRRect(
+      key: _cardKey,
       borderRadius: widget.borderRadius,
       child: BackdropFilter(
-        filter: ui.ImageFilter.compose(
+        filter: shaderFilter ??
+            ui.ImageFilter.compose(
           outer: ui.ImageFilter.blur(
             sigmaX: config.blur,
             sigmaY: config.blur,

@@ -603,7 +603,9 @@ class LitePage extends ConsumerWidget {
         File(photoPath).existsSync();
     return Scaffold(
       backgroundColor: Colors.transparent,
+      // Full screen page: top bar fixed, content niche scroll.
       body: Stack(
+        fit: StackFit.expand,
         children: [
           if (showPhoto)
             Positioned.fill(
@@ -618,7 +620,8 @@ class LitePage extends ConsumerWidget {
               child: ColoredBox(
                   color: Colors.black.withValues(alpha: photoDim.toDouble())),
             ),
-          AppBackdrop(
+          Positioned.fill(
+            child: AppBackdrop(
         child: Column(
           children: [
             SizedBox(height: topPad + 8),
@@ -631,7 +634,7 @@ class LitePage extends ConsumerWidget {
                     circle: true,
                     onTap: () => Navigator.of(context).maybePop(),
                     child: SizedBox.square(
-                      dimension: 40,
+                      dimension: 48,
                       child: Icon(AppIcons.back, size: 20, color: theme.colorScheme.onSurface),
                     ),
                   ),
@@ -654,6 +657,7 @@ class LitePage extends ConsumerWidget {
             Expanded(child: child),
           ],
         ),
+            ),
           ),
         ],
       ),

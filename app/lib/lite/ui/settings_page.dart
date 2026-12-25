@@ -379,6 +379,9 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           SizedBox(
             height: 52,
             child: ListView(
+              // Dane-bame scroll sudhu bar er, panel norbe na.
+              primary: false,
+              physics: const ClampingScrollPhysics(),
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               children: [
@@ -402,6 +405,8 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
           ),
           Expanded(
             child: ListView(
+              primary: false,
+              physics: const ClampingScrollPhysics(),
               key: ValueKey(_tab),
               padding: const EdgeInsets.only(top: 4, bottom: 24),
               children: [

@@ -34,6 +34,7 @@ flutter:
   uses-material-design: true
   shaders:
     - shaders/fx/progressive_blur.frag
+    - shaders/fx/liquid_glass.frag
   fonts:
     - family: DshIcons
       fonts:
