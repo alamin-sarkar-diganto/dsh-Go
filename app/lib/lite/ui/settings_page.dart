@@ -6,6 +6,7 @@ import '../../ui/theme/theme.dart';
 import '../capabilities.dart';
 import 'agent_bridge.dart';
 import 'appearance.dart';
+import 'linux_page.dart';
 import 'lite_widgets.dart';
 import 'model_picker.dart';
 
@@ -490,6 +491,29 @@ class _LiteSettingsPageState extends ConsumerState<LiteSettingsPage> {
                 title: 'Plugin market',
                 subtitle: 'DSH Go market list + Lite compatibility note',
                 onTap: _pluginBusy ? null : _showMarket,
+              ),
+            ],
+          ),
+
+
+          // ---------------------------------------------------- Linux
+          LiteSettingsSection(
+            title: 'Linux Environment',
+            footer: const Text(
+              'Optional Ubuntu 24.04 shell (PRoot, root lage na). '
+              'Install na korleo chat full chole.',
+            ),
+            children: [
+              LiteSettingsTile(
+                icon: AppIcons.terminal,
+                tint: 1,
+                title: 'Ubuntu 24.04 (optional)',
+                subtitle: 'Install / status / storage — ~1.2 GB+ lagbe',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LiteLinuxPage(),
+                  ),
+                ),
               ),
             ],
           ),

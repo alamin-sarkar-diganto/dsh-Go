@@ -23,6 +23,14 @@ android {
         versionName = flutter.versionName
     }
 
+    packaging {
+        // PRoot binaries ship as jniLibs and must be extracted to
+        // nativeLibraryDir so they can be exec'd as child processes.
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // Sideload build: debug signing so the APK installs without a

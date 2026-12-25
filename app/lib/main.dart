@@ -16,6 +16,20 @@ import 'ui/theme/theme.dart';
 /// DSH Go UI. No runtime, no DeepSeek/Codex/Antigravity.
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // In-app crash handler: show the error instead of a blank/grey screen
+  // so a phone screenshot carries the actual failure.
+  ErrorWidget.builder = (details) => Material(
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: SelectableText(
+              'Lite Agent error\n\n${details.exceptionAsString()}\n\n'
+              '${details.stack ?? ''}',
+            ),
+          ),
+        ),
+      );
+  FlutterError.onError = FlutterError.presentError;
   // Edge-to-edge with transparent system bars, as the original app.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(

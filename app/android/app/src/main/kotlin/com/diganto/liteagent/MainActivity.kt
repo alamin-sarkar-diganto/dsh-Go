@@ -28,6 +28,7 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         nativeLite = NativeLiteHandler(this)
         nativeLite.register(messenger)
+        LinuxEnvHandler(this).register(messenger)
 
         MethodChannel(messenger, "lite_agent/install")
             .setMethodCallHandler { call, result ->
