@@ -18,3 +18,5 @@ backend rewired. Name/logo/mascot are our own, per upstream `ASSETS.md`.
 
 Code is AGPL-3.0 (see `LICENSE`); third-party notices in
 `THIRD_PARTY_NOTICES.md`. This is a modified version; source is this branch.
+
+<!-- v1.8.6 delivery build -->
