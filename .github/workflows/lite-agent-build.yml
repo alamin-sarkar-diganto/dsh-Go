@@ -1,4 +1,4 @@
-name: Lite Agent APK
+name: Lite Agent APK # v1.8.6 delivery
 
 on:
   push:
